@@ -28,6 +28,10 @@ const MAX_CREATES_PER_IP  = num(process.env.MAX_CREATES_PER_IP,  5);   // per ho
 const MAX_SHEETS          = 16;
 const MAX_VOTERS_PER_GAME = 300;
 
+// Usage analytics (operator-only). /stats is disabled unless STATS_TOKEN is set.
+const STATS_TOKEN = process.env.STATS_TOKEN || '';
+const STATS_FILE  = process.env.STATS_FILE || path.join(__dirname, 'data', 'stats.json');
+
 // ─── Express + Socket.io ───────────────────────────────────────────────────────
 
 const app = express();
@@ -65,6 +69,97 @@ const VOTE_CATEGORIES = {
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CODE_RE = /^[A-Z0-9]{6}$/;
 
+// ─── Usage stats (persisted) ───────────────────────────────────────────────────
+// Games live in memory, but the usage history is written to STATS_FILE so it
+// survives restarts. No IPs, tokens or anything personal is stored.
+
+const RECENT_LIMIT = 300;  // ended-game summaries kept
+const DAILY_DAYS   = 400;  // daily buckets kept
+
+function emptyStats() {
+  return {
+    since: new Date().toISOString(),
+    totals: { gamesCreated: 0, stones: 0, ballots: 0, voterJoins: 0 },
+    endedByReason: {},
+    peakActiveGames: 0,
+    daily: {},    // 'YYYY-MM-DD' → { games, stones, ballots }
+    recent: [],   // newest first: ended-game summaries
+  };
+}
+
+function loadStats() {
+  try {
+    const data = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+    const base = emptyStats();
+    return { ...base, ...data, totals: { ...base.totals, ...data.totals } };
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error('Could not read stats file, starting fresh:', err.message);
+    return emptyStats();
+  }
+}
+
+const stats = loadStats();
+let statsSaveTimer = null;
+
+function saveStatsNow() {
+  clearTimeout(statsSaveTimer);
+  statsSaveTimer = null;
+  try {
+    fs.mkdirSync(path.dirname(STATS_FILE), { recursive: true });
+    const tmp = `${STATS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(stats));
+    fs.renameSync(tmp, STATS_FILE);  // atomic replace, never a half-written file
+  } catch (err) {
+    console.error('Could not save stats:', err.message);
+  }
+}
+
+const saveStatsSoon = () => { if (!statsSaveTimer) statsSaveTimer = setTimeout(saveStatsNow, 2000); };
+
+const dayKey = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
+
+/** Bump a total and today's bucket (if the field is tracked daily). */
+function countStat(field, n = 1) {
+  stats.totals[field] = (stats.totals[field] || 0) + n;
+  if (field === 'gamesCreated' || field === 'stones' || field === 'ballots') {
+    const key = dayKey();
+    const day = stats.daily[key] || (stats.daily[key] = { games: 0, stones: 0, ballots: 0 });
+    day[field === 'gamesCreated' ? 'games' : field] += n;
+  }
+  saveStatsSoon();
+}
+
+function pruneDaily() {
+  const cutoff = dayKey(Date.now() - DAILY_DAYS * 86400000);
+  for (const key of Object.keys(stats.daily)) if (key < cutoff) delete stats.daily[key];
+}
+
+function gameSummary(game, extra = {}) {
+  return {
+    gameId: game.id,
+    createdAt: new Date(game.createdAt).toISOString(),
+    lastActivity: new Date(game.lastActivity).toISOString(),
+    sheets: game.sheetsUsed,  // most sheets this game was set up with (survives Reset)
+    stones: game.stones,
+    ballots: game.ballots,
+    voterJoins: game.voterJoins,
+    peakVoters: game.peakVoters,
+    ...extra,
+  };
+}
+
+function recordGameEnded(game, reason) {
+  stats.endedByReason[reason] = (stats.endedByReason[reason] || 0) + 1;
+  stats.recent.unshift(gameSummary(game, {
+    endedAt: new Date().toISOString(),
+    durationMin: Math.round((Date.now() - game.createdAt) / 60000),
+    reason,
+  }));
+  stats.recent.length = Math.min(stats.recent.length, RECENT_LIMIT);
+  pruneDaily();
+  saveStatsSoon();
+}
+
 // ─── Games ─────────────────────────────────────────────────────────────────────
 
 /** gameId → Game */
@@ -95,7 +190,15 @@ function createGame() {
     voterCount: 0,
     createdAt: now,
     lastActivity: now,
+    // usage counters (for /stats)
+    sheetsUsed: 0,
+    stones: 0,
+    ballots: 0,
+    voterJoins: 0,
+    peakVoters: 0,
   });
+  countStat('gamesCreated');
+  stats.peakActiveGames = Math.max(stats.peakActiveGames, games.size);
   return { gameId: id, adminToken };
 }
 
@@ -135,6 +238,7 @@ function clearGameTimers(game) {
 function endGame(game, reason) {
   clearGameTimers(game);
   games.delete(game.id);
+  recordGameEnded(game, reason);
   io.to(R.all(game)).emit('game-ended', { reason });
   io.in(R.all(game)).disconnectSockets(true);
   console.log(`Game ${game.id} ended (${reason}). ${games.size} active.`);
@@ -347,6 +451,55 @@ app.get('/api/games/:id', (req, res) => {
   res.json({ exists: true, gameId: game.id, setup: game.setupDone, sheets: game.sheetNames.length });
 });
 
+// ── Operator analytics ────────────────────────────────────────────────────────
+// GET /api/stats with `Authorization: Bearer <STATS_TOKEN>`. 404s entirely when no
+// token is configured, so the endpoint doesn't advertise itself.
+
+function checkStatsToken(req) {
+  const m = /^Bearer (.+)$/.exec(req.get('authorization') || '');
+  return !!m && crypto.timingSafeEqual(sha256(m[1]), sha256(STATS_TOKEN));
+}
+
+const roomSize = name => io.sockets.adapter.rooms.get(name)?.size || 0;
+
+app.get('/api/stats', (req, res) => {
+  if (!STATS_TOKEN) return res.status(404).end();
+  if (!checkStatsToken(req)) return res.status(401).json({ error: 'Wrong stats key' });
+  res.set('Cache-Control', 'no-store');
+
+  const now = Date.now();
+  const active = [...games.values()]
+    .sort((a, b) => b.lastActivity - a.lastActivity)
+    .map(g => gameSummary(g, {
+      setup: g.setupDone,
+      ageMin: Math.round((now - g.createdAt) / 60000),
+      idleMin: Math.round((now - g.lastActivity) / 60000),
+      liveVoters: roomSize(R.voter(g)),
+      liveDisplays: roomSize(R.display(g)),
+      liveAdmins: roomSize(R.admin(g)),
+      votingSheets: Object.values(g.sheets).filter(s => s.phase === 'voting').length,
+    }));
+
+  res.json({
+    now: new Date(now).toISOString(),
+    since: stats.since,
+    uptimeMin: Math.round(process.uptime() / 60),
+    totals: stats.totals,
+    endedByReason: stats.endedByReason,
+    peakActiveGames: stats.peakActiveGames,
+    daily: stats.daily,
+    active,
+    recent: stats.recent,
+    limits: { maxGames: MAX_GAMES, idleMin: Math.round(GAME_IDLE_MS / 60000) },
+  });
+});
+
+app.get('/stats', (req, res) => {
+  if (!STATS_TOKEN) return res.status(404).sendFile(page('ended.html'));
+  res.set('X-Robots-Tag', 'noindex');
+  res.sendFile(page('stats.html'));
+});
+
 // Game pages
 const GAME_PAGES = { display: 'display.html', admin: 'admin.html', vote: 'voter.html' };
 
@@ -437,6 +590,7 @@ io.on('connection', async (socket) => {
         : Array.from({ length: count }, (_, i) => String(i + 1));
       initSheets(game, names, (sheetColors && typeof sheetColors === 'object') ? sheetColors : {});
       game.setupDone = true;
+      game.sheetsUsed = Math.max(game.sheetsUsed, names.length);
       io.to(R.all(game)).emit('setup-complete', { sheetNames: game.sheetNames, sheets: allSheetsPublic(game) });
     }));
 
@@ -455,6 +609,8 @@ io.on('connection', async (socket) => {
       sheet.winners = { type: null, handle: null, line: null };
       sheet.phase = 'voting';
       sheet.round++;
+      game.stones++;
+      countStat('stones');
       sheet.countdown = Math.min(300, Math.max(5, parseInt(countdown) || 30));
       sheet.timeRemaining = sheet.countdown;
 
@@ -509,6 +665,16 @@ io.on('connection', async (socket) => {
   // ── Voter ──────────────────────────────────────────────────────────────────
   socket.join(R.voter(game));
   game.voterCount++;
+  game.voterJoins++;
+  game.peakVoters = Math.max(game.peakVoters, game.voterCount);
+  countStat('voterJoins');
+
+  /** A "ballot" = a voter's first pick on a stone (later changes don't count again). */
+  const countBallot = voterState => {
+    if (voterState.type || voterState.handle || voterState.line != null) return;
+    game.ballots++;
+    countStat('ballots');
+  };
 
   socket.emit('init', {
     gameId: game.id,
@@ -547,6 +713,7 @@ io.on('connection', async (socket) => {
     if (voterCurrent.team !== throwingTeamOf(sheet)) return;
 
     touch(game);
+    countBallot(voterCurrent);
     const oldChoice = voterCurrent[category];
     voterCurrent[category] = choice;
     applyVoterDelta(sheet, category, choice, oldChoice);
@@ -566,6 +733,7 @@ io.on('connection', async (socket) => {
     if (voterCurrent.team !== throwingTeamOf(sheet)) return;
 
     touch(game);
+    countBallot(voterCurrent);
     voterCurrent.line = pos;
     sheet.linePositions.set(socket.id, pos);
     socket.emit('vote-line-ack', { position: pos });
@@ -579,6 +747,23 @@ io.on('connection', async (socket) => {
   });
 });
 
+// ─── Shutdown ──────────────────────────────────────────────────────────────────
+// pm2 restart/stop sends SIGINT; games are in memory, so log them as ended by the
+// restart and flush stats before exiting.
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const game of [...games.values()]) endGame(game, 'server restart');
+  saveStatsNow();
+  console.log(`${signal}: stats saved, exiting.`);
+  io.close();
+  setTimeout(() => process.exit(0), 300).unref();
+}
+process.on('SIGINT',  () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
 // ─── Start ─────────────────────────────────────────────────────────────────────
 
 const PORT = parseInt(process.env.PORT) || (USE_SSL ? 443 : 80);
@@ -587,5 +772,6 @@ server.listen(PORT, HOST, () => {
   console.log(`Mode    : ${USE_SSL ? 'HTTPS' : 'HTTP'} on ${HOST}:${PORT}`);
   console.log(`Public  : ${PUBLIC_URL}`);
   console.log(`Limits  : ${MAX_GAMES} games, ${MAX_CREATES_PER_IP} new/IP/hour, idle ${Math.round(GAME_IDLE_MS / 60000)} min`);
+  console.log(`Stats   : ${STATS_TOKEN ? `${PUBLIC_URL}/stats (${stats.totals.gamesCreated} games all-time)` : 'disabled (set STATS_TOKEN)'}`);
   console.log('====================\n');
 });

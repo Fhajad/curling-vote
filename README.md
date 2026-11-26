@@ -86,6 +86,20 @@ Games live in memory, so a restart ends any running games.
 5. **Rotate QR** generates a new voter token and kicks current voters.
 6. **Reset Everything** returns the game to setup (same code). **End Game** closes it for everyone.
 
+## Usage Stats (`/stats`)
+
+An operator-only dashboard. Set `STATS_TOKEN` in `.env` to turn it on; without it, `/stats` returns 404.
+Open `https://curling.chrisgross.info/stats#k=<STATS_TOKEN>` once and bookmark it. The key is
+remembered in that browser.
+
+It shows:
+- active games right now, with connected voters, TVs and admins, and which sheets are voting
+- all-time totals: games started, stones voted, ballots cast, voter visits, the most games at once
+- a chart of games started per day (30 days / 90 days / 1 year)
+- the last 300 finished games: how long each ran, sheets, stones, ballots, peak voters, and how it ended
+
+History is saved to `data/stats.json` (gitignored) and survives restarts. It doesn't store IP addresses, keys or anything else personal.
+
 ## Limits
 
 | Limit | Default |

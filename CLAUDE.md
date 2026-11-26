@@ -65,6 +65,8 @@ package.json         — deps: express, socket.io, qrcode, dotenv
 | `SWEEP_MS` | No | 5 min | How often expiry is checked |
 | `MAX_GAMES` | No | 50 | Concurrent games |
 | `MAX_CREATES_PER_IP` | No | 5 | New games per IP per hour (`req.ip`, trust proxy = loopback) |
+| `STATS_TOKEN` | No | — | Turns on `/stats`. Without it, `/stats` and `/api/stats` return 404 |
+| `STATS_FILE` | No | `data/stats.json` | Persistent usage history |
 
 There is no global admin token any more — each game gets its own when created.
 
@@ -264,6 +266,16 @@ In display.html (per-sheet, prefixed with sheetId):
 - Generated per game on display/admin connect and on token rotation via `buildQR(game)`
 - Size: 800×800px (dark `#0a1628`, light `#e8f4f8`)
 - URL: `PUBLIC_URL/g/{gameId}/vote?t={voterToken}` (voter token always required)
+
+## Usage Stats (`/stats`, `public/stats.html`)
+
+- **Auth:** `STATS_TOKEN` env. `GET /api/stats` needs `Authorization: Bearer <token>`, which is compared by hashing both sides and using `timingSafeEqual`. With no token configured, both `/stats` and `/api/stats` return 404. The page takes the key from `#k=` once (it also listens for `hashchange`) and keeps it in `localStorage['cv-stats-key']`. A 401 clears it.
+- **Persistence:** the `stats` object is loaded from `STATS_FILE` (default `data/stats.json`, gitignored). Saves are debounced by 2 s and written atomically (a `.tmp` file, then rename). It contains `totals`, `endedByReason`, `peakActiveGames`, `daily[YYYY-MM-DD]`, and `recent` (newest 300 finished-game summaries). Daily buckets older than 400 days are pruned.
+- **Counters:**
+  - `countStat()` bumps a total and, for games, stones and ballots, today's daily bucket.
+  - Per game: `sheetsUsed` (the most sheets it ever had, so it survives Reset), `stones` (each `start-round`), `ballots` (a voter's *first* pick on a stone, via `countBallot`), `voterJoins` and `peakVoters`.
+- `endGame()` calls `recordGameEnded()`. On SIGINT/SIGTERM (pm2 restart), `shutdown()` ends any running games with reason `server restart` and flushes stats. On Windows, a hard kill skips this, so those games are missing from `recent`.
+- Live counts (`liveVoters`, `liveDisplays`, `liveAdmins`) come from Socket.io room sizes when the stats are requested.
 
 ## Per-Sheet Displays (`display?sheet=A`)
 

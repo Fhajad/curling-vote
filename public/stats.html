@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Curling Vote Usage</title>
+<style>
+  :root {
+    --bg:   #080e1c;
+    --bg2:  #0f1a2e;
+    --ice:  #4fc3f7;
+    --slate:#1e2d45;
+    --grid: #16233a;
+    --text: #e8f4f8;
+    --muted:#7a9ab5;
+    --gold: #ffd700;
+    --green:#66bb6a;
+    --red:  #ef5350;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    line-height: 1.45; min-height: 100vh; overflow-x: hidden;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 16px 48px; }
+
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 20px 0; border-bottom: 1px solid var(--slate); margin-bottom: 24px;
+  }
+  .logo { font-size: 1.3rem; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; color: var(--ice); }
+  .logo span { color: var(--text); }
+  .logo small { display: block; font-size: .65rem; letter-spacing: .14em; color: var(--muted); font-weight: 700; }
+  .updated { font-size: .78rem; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.ok { background: var(--green); }
+
+  h2 {
+    font-size: .72rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--muted); margin: 32px 0 12px;
+  }
+
+  /* Tiles */
+  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .tile { background: var(--bg2); border: 1px solid var(--slate); border-radius: 14px; padding: 16px 18px; }
+  .tile.hero { border-color: var(--ice); }
+  .tile-label { font-size: .75rem; color: var(--muted); font-weight: 600; }
+  .tile-value { font-size: 2rem; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  .tile-sub { font-size: .75rem; color: var(--muted); margin-top: 2px; }
+
+  /* Chart */
+  .card { background: var(--bg2); border: 1px solid var(--slate); border-radius: 14px; padding: 18px; }
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .chart-title { font-weight: 700; }
+  .chart-sub { font-size: .78rem; color: var(--muted); }
+  .range { display: flex; gap: 4px; }
+  .range button {
+    font: inherit; font-size: .75rem; font-weight: 700; cursor: pointer;
+    background: transparent; color: var(--muted); border: 1px solid var(--slate);
+    border-radius: 8px; padding: 4px 10px; min-height: 30px;
+  }
+  .range button[aria-pressed="true"] { color: var(--text); border-color: var(--ice); }
+  .chart-wrap { position: relative; }
+  #chart { display: block; width: 100%; height: 220px; }
+  #chart .gridline { stroke: var(--grid); stroke-width: 1; }
+  #chart .axis-text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #chart .bar { fill: var(--ice); }
+  #chart .hit { fill: transparent; cursor: default; }
+  #chart .hit:hover + .bar, #chart .bar.hover { fill: #8fd8fa; }
+  .tooltip {
+    position: absolute; pointer-events: none; display: none;
+    background: #050a14; border: 1px solid var(--slate); border-radius: 8px;
+    padding: 6px 10px; font-size: .78rem; white-space: nowrap; transform: translate(-50%, -100%);
+  }
+  .tooltip b { font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); font-size: .9rem; padding: 28px 0; text-align: center; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--slate); border-radius: 14px; background: var(--bg2); }
+  table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+  th, td { padding: 9px 12px; text-align: left; white-space: nowrap; }
+  th { font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 700; border-bottom: 1px solid var(--slate); }
+  td { border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; }
+  .code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-weight: 700; letter-spacing: .08em; color: var(--ice); text-decoration: none; }
+  a.code:hover { text-decoration: underline; }
+  .pill { font-size: .72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--slate); color: var(--muted); }
+  .pill.voting { color: var(--text); border-color: var(--green); }
+  .pill.voting::before { content: '● '; color: var(--green); }
+  .reasons { font-size: .8rem; color: var(--muted); margin-top: 10px; }
+
+  /* Login */
+  .login { max-width: 380px; margin: 12vh auto 0; }
+  .login h1 { font-size: 1.2rem; margin-bottom: 6px; }
+  .login p { color: var(--muted); font-size: .9rem; margin-bottom: 16px; }
+  .login form { display: flex; gap: 8px; }
+  .login input {
+    flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+    border: 1px solid var(--slate); border-radius: 10px; padding: 10px 14px; min-height: 44px; font: inherit;
+  }
+  .login button {
+    border: 0; border-radius: 10px; padding: 0 18px; min-height: 44px; cursor: pointer;
+    background: var(--ice); color: #04121f; font: inherit; font-weight: 700;
+  }
+  .err { color: var(--red); font-size: .85rem; margin-top: 10px; min-height: 1.2em; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="logo">Curling <span>Vote</span><small>Usage</small></div>
+    <div class="updated" id="updated" hidden><span class="dot" id="live-dot"></span><span id="updated-text"></span></div>
+  </header>
+
+  <!-- Login -->
+  <section class="login" id="login" hidden>
+    <h1>Stats key</h1>
+    <p>Enter the <code>STATS_TOKEN</code> from the server's <code>.env</code>.</p>
+    <form id="login-form">
+      <input type="password" id="login-input" autocomplete="current-password" aria-label="Stats key">
+      <button type="submit">Open</button>
+    </form>
+    <div class="err" id="login-err" role="alert"></div>
+  </section>
+
+  <!-- Dashboard -->
+  <main id="dash" hidden>
+    <div class="tiles">
+      <div class="tile hero">
+        <div class="tile-label">Active games</div>
+        <div class="tile-value" id="t-active">–</div>
+        <div class="tile-sub" id="t-active-sub"></div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Games started</div>
+        <div class="tile-value" id="t-games">–</div>
+        <div class="tile-sub" id="t-games-sub"></div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Stones voted</div>
+        <div class="tile-value" id="t-stones">–</div>
+        <div class="tile-sub">all-time</div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Ballots cast</div>
+        <div class="tile-value" id="t-ballots">–</div>
+        <div class="tile-sub">first pick per voter per stone</div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Most games at once</div>
+        <div class="tile-value" id="t-peak">–</div>
+        <div class="tile-sub" id="t-peak-sub"></div>
+      </div>
+    </div>
+
+    <h2>Activity</h2>
+    <div class="card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">Games started per day</div>
+          <div class="chart-sub" id="chart-sub"></div>
+        </div>
+        <div class="range" role="group" aria-label="Date range">
+          <button data-days="30" aria-pressed="true">30 days</button>
+          <button data-days="90" aria-pressed="false">90 days</button>
+          <button data-days="365" aria-pressed="false">1 year</button>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="chart" role="img" aria-label="Games started per day"></svg>
+        <div class="tooltip" id="tooltip"></div>
+      </div>
+    </div>
+
+    <h2>Active now</h2>
+    <div id="active-wrap"></div>
+
+    <h2>Recent games</h2>
+    <div id="recent-wrap"></div>
+    <div class="reasons" id="reasons"></div>
+  </main>
+
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY_STORE = 'cv-stats-key';
+const REFRESH_MS = 15000;
+
+const store = {
+  get()  { try { return localStorage.getItem(KEY_STORE) || ''; } catch { return ''; } },
+  set(v) { try { localStorage.setItem(KEY_STORE, v); } catch {} },
+  clear(){ try { localStorage.removeItem(KEY_STORE); } catch {} },
+};
+
+// Key may arrive as #k=… (bookmarkable link), then lives in localStorage.
+function takeHashKey() {
+  const k = new URLSearchParams(location.hash.slice(1)).get('k');
+  if (!k) return false;
+  store.set(k);
+  history.replaceState(null, '', location.pathname);
+  return true;
+}
+takeHashKey();
+// Same-page navigation to /stats#k=… only fires hashchange, not a reload
+window.addEventListener('hashchange', () => { if (takeHashKey()) { key = store.get(); start(); } });
+
+let key = store.get();
+let data = null;
+let rangeDays = 30;
+let timer = null;
+
+// ─── Formatting ──────────────────────────────────────────────────────────────
+const nf = new Intl.NumberFormat();
+const n = v => nf.format(v || 0);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+function mins(m) {
+  if (m == null) return '–';
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60), r = m % 60;
+  if (h < 48) return r ? `${h} h ${r} min` : `${h} h`;
+  return `${Math.round(h / 24)} days`;
+}
+function when(iso) {
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+const REASON_LABEL = {
+  'ended by organizer': 'Ended by organizer',
+  idle: 'Idle timeout',
+  expired: '24 h limit',
+  'server restart': 'Server restart',
+};
+
+// ─── Data ────────────────────────────────────────────────────────────────────
+async function load() {
+  try {
+    const res = await fetch('/api/stats', { headers: { Authorization: `Bearer ${key}` }, cache: 'no-store' });
+    if (res.status === 401) { store.clear(); key = ''; showLogin('That key is wrong.'); return; }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    data = await res.json();
+    $('login').hidden = true;
+    $('dash').hidden = false;
+    $('updated').hidden = false;
+    $('live-dot').className = 'dot ok';
+    render();
+  } catch (err) {
+    $('live-dot').className = 'dot';
+    $('updated-text').textContent = `Couldn't refresh (${err.message}). Retrying…`;
+  }
+}
+
+function start() {
+  clearInterval(timer);
+  load();
+  timer = setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+}
+
+function showLogin(msg = '') {
+  clearInterval(timer);
+  $('dash').hidden = true;
+  $('updated').hidden = true;
+  $('login').hidden = false;
+  $('login-err').textContent = msg;
+  $('login-input').focus();
+}
+
+$('login-form').addEventListener('submit', e => {
+  e.preventDefault();
+  key = $('login-input').value.trim();
+  if (!key) return;
+  store.set(key);
+  start();
+});
+
+// ─── Render ──────────────────────────────────────────────────────────────────
+function render() {
+  const d = data;
+  const liveVoters = d.active.reduce((s, g) => s + g.liveVoters, 0);
+  const voting = d.active.filter(g => g.votingSheets > 0).length;
+
+  $('t-active').textContent = n(d.active.length);
+  $('t-active-sub').textContent = d.active.length
+    ? `${n(liveVoters)} voter${liveVoters === 1 ? '' : 's'} connected · ${voting} voting now`
+    : `of ${d.limits.maxGames} allowed`;
+  $('t-games').textContent = n(d.totals.gamesCreated);
+  const today = d.daily[d.now.slice(0, 10)]?.games || 0;
+  $('t-games-sub').textContent = `${n(today)} today · since ${new Date(d.since).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  $('t-stones').textContent = n(d.totals.stones);
+  $('t-ballots').textContent = n(d.totals.ballots);
+  $('t-peak').textContent = n(d.peakActiveGames);
+  $('t-peak-sub').textContent = `${n(d.totals.voterJoins)} voter visits all-time`;
+
+  $('updated-text').textContent = `Updated ${new Date(d.now).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })} · server up ${mins(d.uptimeMin)}`;
+
+  renderChart();
+  renderActive();
+  renderRecent();
+}
+
+function renderActive() {
+  const rows = data.active;
+  if (!rows.length) { $('active-wrap').innerHTML = '<div class="card empty">No games running right now.</div>'; return; }
+  $('active-wrap').innerHTML = `
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>Game</th><th>Status</th><th class="num">Age</th><th class="num">Idle</th>
+        <th class="num">Sheets</th><th class="num">Stones</th><th class="num">Ballots</th>
+        <th class="num">Voters now</th><th class="num">TVs</th><th class="num">Admins</th>
+      </tr></thead>
+      <tbody>${rows.map(g => `
+        <tr>
+          <td><a class="code" href="/g/${esc(g.gameId)}/display" target="_blank" rel="noopener">${esc(g.gameId)}</a></td>
+          <td>${g.votingSheets ? `<span class="pill voting">Voting on ${g.votingSheets}</span>` : `<span class="pill">${g.setup ? 'Between stones' : 'Setting up'}</span>`}</td>
+          <td class="num">${mins(g.ageMin)}</td>
+          <td class="num">${mins(g.idleMin)}</td>
+          <td class="num">${g.sheets || '–'}</td>
+          <td class="num">${n(g.stones)}</td>
+          <td class="num">${n(g.ballots)}</td>
+          <td class="num">${n(g.liveVoters)} <span style="color:var(--muted)">/ peak ${n(g.peakVoters)}</span></td>
+          <td class="num">${n(g.liveDisplays)}</td>
+          <td class="num">${n(g.liveAdmins)}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
+}
+
+function renderRecent() {
+  const rows = data.recent.slice(0, 50);
+  if (!rows.length) {
+    $('recent-wrap').innerHTML = '<div class="card empty">No games have finished yet.</div>';
+    $('reasons').textContent = '';
+    return;
+  }
+  $('recent-wrap').innerHTML = `
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>Game</th><th>Started</th><th class="num">Lasted</th><th class="num">Sheets</th>
+        <th class="num">Stones</th><th class="num">Ballots</th><th class="num">Peak voters</th><th>Ended</th>
+      </tr></thead>
+      <tbody>${rows.map(g => `
+        <tr>
+          <td><span class="code">${esc(g.gameId)}</span></td>
+          <td>${when(g.createdAt)}</td>
+          <td class="num">${mins(g.durationMin)}</td>
+          <td class="num">${g.sheets || '–'}</td>
+          <td class="num">${n(g.stones)}</td>
+          <td class="num">${n(g.ballots)}</td>
+          <td class="num">${n(g.peakVoters)}</td>
+          <td>${esc(REASON_LABEL[g.reason] || g.reason)}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
+  const reasons = Object.entries(data.endedByReason).sort((a, b) => b[1] - a[1])
+    .map(([r, c]) => `${REASON_LABEL[r] || r}: ${n(c)}`).join(' · ');
+  $('reasons').textContent = `${data.recent.length > 50 ? `Showing the latest 50 of ${data.recent.length}. ` : ''}How games ended, all-time: ${reasons}`;
+}
+
+// ─── Chart: games started per day (single series, thin bars, hover tooltip) ──
+function renderChart() {
+  const svg = $('chart');
+  const W = svg.clientWidth || 600, H = 220;
+  const pad = { l: 28, r: 6, t: 10, b: 24 };
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+
+  // Build the last N days, oldest → newest, filling gaps with 0
+  const days = [];
+  const end = new Date(data.now.slice(0, 10) + 'T00:00:00Z');
+  for (let i = rangeDays - 1; i >= 0; i--) {
+    const d = new Date(end.getTime() - i * 86400000).toISOString().slice(0, 10);
+    days.push({ day: d, games: data.daily[d]?.games || 0, stones: data.daily[d]?.stones || 0 });
+  }
+  const total = days.reduce((s, d) => s + d.games, 0);
+  $('chart-sub').textContent = `${n(total)} game${total === 1 ? '' : 's'} in the last ${rangeDays} days`;
+
+  const max = Math.max(1, ...days.map(d => d.games));
+  const step = max <= 4 ? 1 : Math.ceil(max / 4);
+  const top = Math.ceil(max / step) * step;
+  const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
+  const y = v => pad.t + ih - (v / top) * ih;
+  const slot = iw / days.length;
+  const gap = 2;                                  // surface gap between bars
+  const bw = Math.max(1, Math.min(18, slot - gap));
+  const r = Math.min(4, bw / 2);
+
+  let out = '';
+  for (let v = 0; v <= top; v += step) {
+    out += `<line class="gridline" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/>`;
+    out += `<text class="axis-text" x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  }
+  const labelEvery = rangeDays <= 30 ? 7 : rangeDays <= 90 ? 14 : 60;
+  days.forEach((d, i) => {
+    const cx = pad.l + slot * i + slot / 2;
+    if ((days.length - 1 - i) % labelEvery === 0) {
+      const lbl = new Date(d.day + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+      // Keep edge labels inside the plot instead of clipping them
+      const anchor = cx > W - pad.r - 24 ? 'end' : cx < pad.l + 24 ? 'start' : 'middle';
+      const lx = anchor === 'end' ? W - pad.r : anchor === 'start' ? pad.l : cx;
+      out += `<text class="axis-text" x="${lx}" y="${H - 6}" text-anchor="${anchor}">${lbl}</text>`;
+    }
+    // Hit target is the full slot (bigger than the mark) so thin bars are hoverable
+    out += `<rect class="hit" data-i="${i}" x="${pad.l + slot * i}" y="${pad.t}" width="${slot}" height="${ih}"/>`;
+    if (d.games > 0) {
+      const x = cx - bw / 2, yt = y(d.games), h = pad.t + ih - yt;
+      // Rounded top only, square at the baseline
+      out += `<path class="bar" data-i="${i}" d="M${x},${yt + h} V${yt + r} Q${x},${yt} ${x + r},${yt} H${x + bw - r} Q${x + bw},${yt} ${x + bw},${yt + r} V${yt + h} Z"/>`;
+    }
+  });
+  out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${pad.t + ih}" y2="${pad.t + ih}" stroke="var(--slate)"/>`;
+  svg.innerHTML = out;
+
+  const tip = $('tooltip');
+  svg.onmousemove = e => {
+    const i = e.target.dataset?.i;
+    svg.querySelectorAll('.bar.hover').forEach(b => b.classList.remove('hover'));
+    if (i == null) { tip.style.display = 'none'; return; }
+    const d = days[i];
+    svg.querySelector(`.bar[data-i="${i}"]`)?.classList.add('hover');
+    const date = new Date(d.day + 'T00:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    tip.innerHTML = `${date}<br><b>${n(d.games)}</b> game${d.games === 1 ? '' : 's'} · <b>${n(d.stones)}</b> stone${d.stones === 1 ? '' : 's'}`;
+    const box = svg.getBoundingClientRect();
+    const sx = box.width / W;
+    tip.style.display = 'block';
+    // Centre on the bar, but clamp so the tooltip never runs off the card
+    const half = tip.offsetWidth / 2;
+    const cx = (pad.l + slot * i + slot / 2) * sx;
+    tip.style.left = `${Math.min(box.width - half, Math.max(half, cx))}px`;
+    tip.style.top = `${(d.games ? y(d.games) : pad.t + ih) * (box.height / H) - 8}px`;
+  };
+  svg.onmouseleave = () => { tip.style.display = 'none'; svg.querySelectorAll('.bar.hover').forEach(b => b.classList.remove('hover')); };
+}
+
+document.querySelectorAll('.range button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    rangeDays = Number(btn.dataset.days);
+    document.querySelectorAll('.range button').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    if (data) renderChart();
+  });
+});
+
+let resizeTimer;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => data && renderChart(), 150); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && key) load(); });
+
+if (key) start(); else showLogin();
+</script>
+</body>
+</html>
