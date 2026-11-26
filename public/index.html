@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Curling Vote</title>
+<meta name="description" content="Crowd-powered shot calling for curling. Spectators scan a QR code and vote on the next stone in real time.">
 <style>
   :root {
     --bg:   #080e1c;
@@ -13,96 +14,317 @@
     --text: #e8f4f8;
     --muted:#7a9ab5;
     --gold: #ffd700;
+    --green:#66bb6a;
+    --red:  #ef5350;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
   body {
     background: var(--bg);
     color: var(--text);
     font-family: 'Segoe UI', system-ui, sans-serif;
+    line-height: 1.5;
     min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 32px 20px;
+    overflow-x: hidden;
   }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 0 16px; }
+
+  /* Hero */
+  .hero { padding: 64px 0 40px; text-align: center; }
   .logo {
-    font-size: 2.2rem;
+    font-size: clamp(2rem, 7vw, 3rem);
     font-weight: 900;
     letter-spacing: .1em;
     color: var(--ice);
     text-transform: uppercase;
-    margin-bottom: 6px;
+    line-height: 1.1;
   }
   .logo span { color: var(--text); }
-  .tagline {
-    font-size: .9rem;
-    color: var(--muted);
-    margin-bottom: 48px;
-    text-align: center;
-  }
-  .cards {
-    display: flex;
-    gap: 16px;
-    flex-wrap: wrap;
-    justify-content: center;
-    width: 100%;
-    max-width: 700px;
-  }
-  .card {
-    background: var(--bg2);
-    border: 2px solid var(--slate);
-    border-radius: 16px;
-    padding: 28px 24px;
-    flex: 1;
-    min-width: 180px;
-    max-width: 220px;
-    text-decoration: none;
-    color: var(--text);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-    transition: border-color .2s, transform .15s;
-    text-align: center;
-  }
-  .card:hover { transform: translateY(-3px); }
-  .card.display { border-color: var(--ice); }
-  .card.admin   { border-color: var(--gold); }
-  .card.voter   { border-color: #66bb6a; }
-  .card-icon { font-size: 2.4rem; }
-  .card-title {
-    font-size: 1rem;
+  .tagline { margin: 12px auto 0; color: var(--muted); max-width: 560px; font-size: 1.05rem; }
+  .hero-house { margin: 32px auto 0; width: min(220px, 60vw); display: block; }
+
+  /* Sections */
+  section { padding: 32px 0; }
+  h2 {
+    font-size: .78rem;
     font-weight: 800;
-    letter-spacing: .06em;
+    letter-spacing: .14em;
     text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 16px;
   }
-  .card.display .card-title { color: var(--ice); }
-  .card.admin   .card-title { color: var(--gold); }
-  .card.voter   .card-title { color: #66bb6a; }
-  .card-desc { font-size: .78rem; color: var(--muted); line-height: 1.5; }
+
+  .steps { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+  .step {
+    background: var(--bg2);
+    border: 1px solid var(--slate);
+    border-radius: 14px;
+    padding: 18px;
+  }
+  .step-num {
+    width: 28px; height: 28px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--slate); color: var(--ice);
+    font-weight: 800; font-size: .85rem;
+    margin-bottom: 10px;
+  }
+  .step-title { font-weight: 700; margin-bottom: 4px; }
+  .step-desc  { color: var(--muted); font-size: .9rem; }
+
+  .votes { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .vote-cat { background: var(--bg2); border: 1px solid var(--slate); border-radius: 14px; padding: 16px 18px; }
+  .vote-cat-title { font-weight: 700; margin-bottom: 8px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    font-size: .8rem; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--slate); color: var(--muted);
+  }
+
+  /* Start / join */
+  .panel {
+    background: var(--bg2);
+    border: 2px solid var(--ice);
+    border-radius: 18px;
+    padding: 24px;
+    display: grid;
+    gap: 24px;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  }
+  .panel h3 { font-size: 1.15rem; margin-bottom: 6px; }
+  .panel p  { color: var(--muted); font-size: .9rem; margin-bottom: 14px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    border: 0; border-radius: 10px; cursor: pointer;
+    font: inherit; font-weight: 700;
+    padding: 12px 20px; min-height: 44px;
+    text-decoration: none;
+  }
+  .btn-primary { background: var(--ice); color: #04121f; }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--slate); }
+  .btn-ghost:hover { border-color: var(--ice); }
+  .btn:disabled { opacity: .6; cursor: progress; }
+
+  .join-row { display: flex; gap: 8px; }
+  .join-row input {
+    flex: 1; min-width: 0;
+    background: var(--bg); color: var(--text);
+    border: 1px solid var(--slate); border-radius: 10px;
+    padding: 10px 14px; min-height: 44px;
+    font: inherit; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 1.05rem; letter-spacing: .2em; text-transform: uppercase;
+  }
+  .join-row input:focus { outline: 2px solid var(--ice); outline-offset: 1px; }
+
+  .msg { font-size: .85rem; margin-top: 10px; min-height: 1.2em; }
+  .msg.err { color: var(--red); }
+
+  /* Created card */
+  .created {
+    display: none;
+    margin-top: 20px;
+    background: var(--bg2);
+    border: 2px solid var(--gold);
+    border-radius: 18px;
+    padding: 24px;
+  }
+  .created.show { display: block; }
+  .created-code {
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: clamp(2rem, 9vw, 2.8rem);
+    font-weight: 800; letter-spacing: .18em; color: var(--gold);
+    margin: 4px 0 16px;
+  }
+  .link-row { margin-bottom: 14px; }
+  .link-label { font-size: .75rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .link-url {
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: .85rem; word-break: break-all; color: var(--text);
+    margin: 2px 0 6px;
+  }
+  .link-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .link-btns .btn { padding: 8px 14px; min-height: 38px; font-size: .9rem; }
+  .warn {
+    margin-top: 6px; padding: 10px 14px; border-radius: 10px;
+    background: rgba(255,215,0,.08); border: 1px solid rgba(255,215,0,.3);
+    color: var(--muted); font-size: .85rem;
+  }
+
+  .club { text-align: center; color: var(--muted); }
+  .club strong { color: var(--text); }
+
+  footer { padding: 40px 0 48px; text-align: center; color: var(--muted); font-size: .8rem; }
 </style>
 </head>
 <body>
-  <div class="logo">Curling <span>Vote</span></div>
-  <div class="tagline">Crowd-powered shot calling for your sheet</div>
 
-  <div class="cards">
-    <a class="card display" href="/display.html">
-      <div class="card-icon">📺</div>
-      <div class="card-title">Display</div>
-      <div class="card-desc">Big screen view for the TV or projector at the venue</div>
-    </a>
-    <a class="card admin" href="/admin.html">
-      <div class="card-icon">🎛️</div>
-      <div class="card-title">Admin</div>
-      <div class="card-desc">Organizer controls — start ends, track votes, confirm throws</div>
-    </a>
-    <a class="card voter" href="/vote">
-      <div class="card-icon">🥌</div>
-      <div class="card-title">Vote</div>
-      <div class="card-desc">Participant view — scan the QR code at the venue to access</div>
-    </a>
-  </div>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="logo">Curling <span>Vote</span></div>
+    <p class="tagline">Crowd-powered shot calling. Spectators scan a QR code and vote on the next stone in real time, and the winning call goes up on the big screen.</p>
+    <svg class="hero-house" viewBox="0 0 100 100" aria-hidden="true">
+      <circle cx="50" cy="50" r="46"   fill="#0d2d50"/>
+      <circle cx="50" cy="50" r="30.7" fill="#c8dff0"/>
+      <circle cx="50" cy="50" r="15.3" fill="#9b1c1c"/>
+      <circle cx="50" cy="50" r="3.8"  fill="#c8dff0"/>
+      <line x1="4" y1="50" x2="96" y2="50" stroke="#e8f4f8" stroke-width=".6" opacity=".6"/>
+      <line x1="50" y1="4" x2="50" y2="96" stroke="#e8f4f8" stroke-width=".6" opacity=".6"/>
+      <circle cx="68" cy="50" r="3.2" fill="#ffd700"/>
+    </svg>
+  </header>
+
+  <section aria-labelledby="how">
+    <h2 id="how">How it works</h2>
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">1</div>
+        <div class="step-title">Start a game</div>
+        <div class="step-desc">An organizer creates a game and picks how many sheets are playing and their stone colours.</div>
+      </div>
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-title">Put it on the TV</div>
+        <div class="step-desc">The display shows a QR code. The crowd scans it, picks a sheet, and gets split into two teams.</div>
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-title">Vote each stone</div>
+        <div class="step-desc">The organizer starts a countdown. The throwing team votes live and can change their mind until time runs out.</div>
+      </div>
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-title">Throw the call</div>
+        <div class="step-desc">The winning call goes up on the screen and the curler throws it. Teams swap for the next stone.</div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="calls">
+    <h2 id="calls">What the crowd calls</h2>
+    <div class="votes">
+      <div class="vote-cat">
+        <div class="vote-cat-title">Shot type</div>
+        <div class="chips"><span class="chip">Guard</span><span class="chip">Draw</span><span class="chip">Takeout</span></div>
+      </div>
+      <div class="vote-cat">
+        <div class="vote-cat-title">Handle</div>
+        <div class="chips"><span class="chip">In turn</span><span class="chip">Out turn</span></div>
+      </div>
+      <div class="vote-cat">
+        <div class="vote-cat-title">Line</div>
+        <div class="chips"><span class="chip">Drag the broom on the house</span><span class="chip">The crowd's average wins</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="play">
+    <h2 id="play">Try it</h2>
+    <div class="panel">
+      <div>
+        <h3>Start a game</h3>
+        <p>Free, no sign-up. You get a game code and a private admin link. Games close when you end them, or after a few hours with no activity.</p>
+        <button class="btn btn-primary" id="create-btn">Start a new game</button>
+        <div class="msg err" id="create-msg" role="alert"></div>
+      </div>
+      <div>
+        <h3>Watch a game</h3>
+        <p>Have a game code? Open that game's display.</p>
+        <form class="join-row" id="join-form">
+          <input id="join-code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC234" aria-label="Game code">
+          <button class="btn btn-ghost" type="submit">Open</button>
+        </form>
+        <div class="msg err" id="join-msg" role="alert"></div>
+      </div>
+    </div>
+
+    <div class="created" id="created" aria-live="polite">
+      <div class="link-label">Your game code</div>
+      <div class="created-code" id="created-code">——————</div>
+
+      <div class="link-row">
+        <div class="link-label">TV / projector display</div>
+        <div class="link-url" id="display-link"></div>
+        <div class="link-btns">
+          <a class="btn btn-ghost" id="display-open" target="_blank" rel="noopener">Open display</a>
+          <button class="btn btn-ghost" data-copy="display-link">Copy</button>
+        </div>
+      </div>
+
+      <div class="link-row">
+        <div class="link-label">Admin (keep this private)</div>
+        <div class="link-url" id="admin-link"></div>
+        <div class="link-btns">
+          <a class="btn btn-primary" id="admin-open">Open admin</a>
+          <button class="btn btn-ghost" data-copy="admin-link">Copy</button>
+        </div>
+      </div>
+
+      <div class="warn">Save the admin link: it's the only way back into the controls for this game. To try it on your own, open the display on one screen, the admin on another, and scan the QR code with your phone.</div>
+    </div>
+  </section>
+
+  <section class="club">
+    <p><strong>Want to run it at your club?</strong> It runs in any browser. You just need a TV for the display and a phone or laptop for the organizer.</p>
+  </section>
+
+  <footer>Curling Vote</footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+$('create-btn').addEventListener('click', async () => {
+  const btn = $('create-btn');
+  btn.disabled = true;
+  $('create-msg').textContent = '';
+  try {
+    const res = await fetch('/api/games', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Couldn’t start a game. Try again.');
+
+    const displayUrl = `${location.origin}/g/${data.gameId}/display`;
+    const adminUrl   = `${location.origin}/g/${data.gameId}/admin#k=${encodeURIComponent(data.adminToken)}`;
+    try { localStorage.setItem(`cv-admin-${data.gameId}`, data.adminToken); } catch {}
+
+    $('created-code').textContent = data.gameId;
+    $('display-link').textContent = displayUrl;
+    $('admin-link').textContent   = adminUrl;
+    $('display-open').href = displayUrl;
+    $('admin-open').href   = adminUrl;
+    $('created').classList.add('show');
+    $('created').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    btn.textContent = 'Start another game';
+  } catch (err) {
+    $('create-msg').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.querySelectorAll('[data-copy]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const text = $(btn.dataset.copy).textContent;
+    try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied ✓'; }
+    catch { prompt('Copy this link:', text); }
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+  });
+});
+
+$('join-code').addEventListener('input', e => {
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+});
+
+$('join-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const code = $('join-code').value.trim().toUpperCase();
+  $('join-msg').textContent = '';
+  if (!/^[A-Z0-9]{6}$/.test(code)) { $('join-msg').textContent = 'Game codes are 6 letters and numbers.'; return; }
+  const res = await fetch(`/api/games/${code}`).catch(() => null);
+  if (!res || !res.ok) { $('join-msg').textContent = 'No game with that code is running.'; return; }
+  location.href = `/g/${code}/display`;
+});
+</script>
 </body>
 </html>

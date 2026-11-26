@@ -410,8 +410,10 @@
 </footer>
 
 <script src="/socket.io/socket.io.js"></script>
+<script src="/game.js"></script>
 <script>
-const socket = io({ query: { role: 'display' } });
+const socket = io({ query: { role: 'display', gameId: GAME_ID } });
+watchGame(socket);
 
 let sheetNames = [];
 let sheetsData  = {};   // sheetId → public state

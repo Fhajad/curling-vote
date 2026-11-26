@@ -379,12 +379,14 @@
 </main>
 
 <script src="/socket.io/socket.io.js"></script>
+<script src="/game.js"></script>
 <script>
 // ─── Token check ────────────────────────────────────────────────────────────────
 const params = new URLSearchParams(location.search);
 const token  = params.get('t') || '';
 
-const socket = io({ query: { role: 'voter', token } });
+const socket = io({ query: { role: 'voter', token, gameId: GAME_ID } });
+watchGame(socket);
 
 // ─── State ──────────────────────────────────────────────────────────────────────
 let sheetNames  = [];
@@ -410,8 +412,14 @@ const shotLabels = {
 
 // ─── Socket ──────────────────────────────────────────────────────────────────────
 
-socket.on('connect_error', () => {
-  show('screen-denied');
+socket.on('connect_error', err => {
+  if (err?.message === 'Game is full') {
+    document.querySelector('#screen-denied .status-box').innerHTML =
+      '<div class="big">🥌</div>This game is full right now.<br>Try again in a moment.';
+  }
+  if (err?.message === 'Invalid voter token' || err?.message === 'Game is full') {
+    show('screen-denied');
+  }
 });
 
 socket.on('init', data => {

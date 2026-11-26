@@ -1,109 +1,100 @@
 # Curling Vote
 
-"Twitch Plays" style crowd voting for curling. Players scan a QR code shown at the
-venue and vote on the next shot in real time.
+"Twitch Plays"-style crowd voting for curling. Spectators scan a QR code shown at
+the venue and vote on the next shot in real time.
+
+Anyone can start a game from the landing page. Many games (clubs) can run at once,
+each with its own code, admin link, sheets and voters. Games end when the organizer
+closes them, or on their own after a period of inactivity.
+
+Live at **https://curling.chrisgross.info**.
 
 ## Pages
 
 | URL | Who uses it |
 |-----|-------------|
-| `/display.html` | Big screen TV / projector at the venue |
-| `/admin.html` | Organizer's device (phone/tablet/laptop) |
-| `/vote?t=TOKEN` | Participants (linked via QR code) |
+| `/` | Landing page: what it is, **Start a new game**, open a game by code |
+| `/g/CODE/display` | Big screen TV / projector at the venue |
+| `/g/CODE/admin#k=KEY` | Organizer's device. The key is only in the link you get when you create the game |
+| `/g/CODE/vote?t=TOKEN` | Participants, linked from the QR code |
 
-## Quick Start (local / no HTTPS)
+## Quick Start (local)
 
 ```bash
-cp .env.example .env
-# Edit .env — set ADMIN_TOKEN and PUBLIC_URL=http://your-ip
 npm install
-node server.js
+PORT=3001 PUBLIC_URL=http://localhost:3001 node server.js
 ```
 
-Open `http://your-ip/display.html` on the TV, `http://your-ip/admin.html` on your
-device.
+Open `http://localhost:3001`, click **Start a new game**, then open the display and
+admin links it gives you.
 
 ---
 
-## Deployment on a Digital Ocean Droplet
+## Deployment (droplet behind Apache)
 
-### 1. Provision a droplet
+The droplet already serves the main site with Apache on 80/443, so Curling Vote
+runs on `127.0.0.1:3001` and Apache proxies the subdomain to it.
 
-Ubuntu 22.04 LTS, any size. Open ports **80** and **443** in the firewall.
+### 1. DNS (Cloudflare)
 
-### 2. Install Node.js
+Add `A curling → <droplet IPv4>` and `AAAA curling → <droplet IPv6>`, both **DNS only**
+(grey cloud) so certbot can reach Apache directly.
 
-```bash
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt install -y nodejs
-```
-
-### 3. Deploy the app
+### 2. App
 
 ```bash
-git clone <your-repo> /srv/curling-vote
+git clone git@github.com:Fhajad/curling-vote.git /srv/curling-vote
 cd /srv/curling-vote
-npm install
+npm install --omit=dev
+cp .env.example .env      # PUBLIC_URL, PORT=3001, HOST=127.0.0.1
+pm2 start server.js --name curling-vote
+pm2 save
 ```
 
-### 4. Point a domain at the droplet
-
-Add an **A record** in your DNS pointing `yourdomain.com` → droplet IP.
-Wait a few minutes for DNS to propagate.
-
-### 5. Get an SSL certificate
+### 3. Apache + HTTPS
 
 ```bash
-sudo apt install -y certbot
-sudo certbot certonly --standalone -d yourdomain.com
+sudo cp deploy/apache-curling.conf /etc/apache2/sites-available/curling.chrisgross.info.conf
+sudo a2enmod proxy proxy_http proxy_wstunnel rewrite headers
+sudo a2ensite curling.chrisgross.info
+sudo apachectl configtest && sudo systemctl reload apache2
+sudo certbot --apache -d curling.chrisgross.info
 ```
 
-Certbot places certs in `/etc/letsencrypt/live/yourdomain.com/`.
-
-### 6. Configure environment
+### Updating
 
 ```bash
-cp .env.example .env
-nano .env   # fill in ADMIN_TOKEN, PUBLIC_URL, SSL_KEY, SSL_CERT
+cd /srv/curling-vote && git pull && npm install --omit=dev && pm2 restart curling-vote
 ```
 
-### 7. Run (with PM2 for auto-restart)
-
-```bash
-sudo npm install -g pm2
-sudo pm2 start server.js --name curling-vote
-sudo pm2 startup        # makes PM2 start on boot
-sudo pm2 save
-```
-
-> Running on port 443 requires root (or `sudo pm2`). Alternatively:
-> `sudo setcap 'cap_net_bind_service=+ep' $(which node)` then run without sudo.
-
-### 8. Renew SSL automatically
-
-```bash
-sudo certbot renew --dry-run   # test renewal
-# certbot installs a cron job automatically
-```
+Games live in memory, so a restart ends any running games.
 
 ---
 
-## How a Session Works
+## How a Game Works
 
-1. **Admin** opens `/admin.html`, logs in with the `ADMIN_TOKEN`.
-2. **Setup screen:** pick sheet count and naming (letters A–Z or numbers 1–48).
-3. Display screen shows a QR code — participants scan it with their phones.
-4. **Each end:**
-   - Admin selects a countdown (15/30/45/60 s) and clicks **Start End**.
-   - Voters pick **Shot Type · Handle · Line** on their phones (live, can change until timer ends).
-   - Display and admin show live vote bars + countdown.
+1. **Start a game** on the landing page. You get a 6-character code, a display link and a private admin link.
+2. **Admin** opens the admin link (it signs in automatically) and picks the sheet count (up to 16), naming and stone colours.
+3. The display shows a QR code. Participants scan it, pick a sheet and get split into two teams.
+4. **Each stone:**
+   - Admin picks a countdown and clicks **Start Vote**.
+   - The throwing team votes **Shot Type · Handle · Line**. They can change their votes until time runs out.
+   - Display and admin show live vote bars and the countdown.
    - When time's up, the winning call is shown on the display.
-   - Admin clicks **✓ Throw Complete** after the stone is delivered.
-   - Repeat.
-5. **Rotate QR** at any time to generate a new token and kick current voters.
-6. **Reset Everything** ends the session and returns to the setup screen.
+   - Admin clicks **✓ Throw Complete** after the stone is delivered. Teams swap.
+5. **Rotate QR** generates a new voter token and kicks current voters.
+6. **Reset Everything** returns the game to setup (same code). **End Game** closes it for everyone.
 
----
+## Limits
+
+| Limit | Default |
+|---|---|
+| Games running at once | 50 |
+| New games per IP per hour | 5 |
+| Sheets per game | 16 |
+| Voters per game | 300 |
+| Idle timeout | 6 hours |
+| Maximum game age | 24 hours |
 
 ## Vote Categories
 
@@ -111,7 +102,6 @@ sudo certbot renew --dry-run   # test renewal
 |-----------|---------|
 | Shot Type | Guard · Draw · Takeout |
 | Handle    | In Turn (L) · Out Turn (R) |
-| Line      | 12' · 8' · 4' · 2' |
+| Line      | Drag on the house. The average distance from the button wins |
 
-Winners are determined **per category** — the most-voted option in each row wins.
-Ties show the first-encountered leader (no tiebreaker round).
+The winner for shot type and handle is the most-voted option. Ties go to the leader found first (there is no tiebreak round).

@@ -10,6 +10,10 @@ Project context for Claude Code. Keep this file updated as the codebase evolves.
 Spectators scan a QR code on a venue TV and vote on the next shot in real time.
 The organizer controls the session from an admin panel; results appear live on the display page.
 
+**Multi-game:** anyone can start a game from the landing page (`POST /api/games`). Each game has its
+own 6-char code, admin key, voter token, sheets and timers, and is fully isolated from other games.
+Hosted at https://curling.chrisgross.info (droplet, behind Apache).
+
 Three voter categories per stone:
 - **Shot Type** — Guard / Draw / Takeout (discrete)
 - **Handle** — In Turn (L) / Out Turn (R) (discrete)
@@ -33,11 +37,16 @@ Three voter categories per stone:
 ```
 server.js            — Express + Socket.io server, all game logic
 public/
-  index.html         — Landing page with links to Display / Admin / Voter
-  display.html       — TV/projector view; shows voting live + results
-  admin.html         — Organiser controls (start round, end voting, etc.)
-  voter.html         — Participant view; served at /vote (token-gated optional)
-.env.example         — Template for required env vars
+  index.html         — Landing page: about, Start a new game, open a game by code
+  game.js            — Shared by game pages: GAME_ID from /g/:id/…, header code badge,
+                       showGameEnded(), watchGame(socket)
+  ended.html         — 404 page for unknown/ended game codes
+  display.html       — TV/projector view (/g/:id/display)
+  admin.html         — Organiser controls (/g/:id/admin#k=KEY)
+  voter.html         — Participant view (/g/:id/vote?t=TOKEN)
+deploy/
+  apache-curling.conf — Apache reverse-proxy vhost (incl. websocket rewrite)
+.env.example         — Template for env vars
 package.json         — deps: express, socket.io, qrcode, dotenv
 ```
 
@@ -47,27 +56,53 @@ package.json         — deps: express, socket.io, qrcode, dotenv
 
 | Variable | Required | Default | Notes |
 |---|---|---|---|
-| `ADMIN_TOKEN` | Yes | `admin-change-me` | Admin panel password |
-| `PUBLIC_URL` | Yes | `http://localhost` | No trailing slash |
-| `VOTER_TOKEN` | No | random hex on startup | Set for stable predictable token |
-| `VOTER_TOKEN_REQUIRED` | No | `false` | Set to `true` to gate voter page behind token |
-| `SSL_KEY` | No | — | Path to Let's Encrypt privkey.pem |
-| `SSL_CERT` | No | — | Path to Let's Encrypt fullchain.pem |
-| `PORT` | No | 443 (SSL) / 80 (plain) | Override listen port (useful for nginx proxy) |
+| `PUBLIC_URL` | Yes | `http://localhost` | No trailing slash. Used in QR codes |
+| `PORT` | No | 443 (SSL) / 80 (plain) | Production: `3001` behind Apache |
+| `HOST` | No | `0.0.0.0` | Production: `127.0.0.1` so only Apache can reach it |
+| `SSL_KEY` / `SSL_CERT` | No | — | Standalone HTTPS only (not used behind Apache) |
+| `GAME_IDLE_MS` | No | 6h | End a game after this long with no admin action or vote |
+| `GAME_MAX_AGE_MS` | No | 24h | Hard cap on game lifetime |
+| `SWEEP_MS` | No | 5 min | How often expiry is checked |
+| `MAX_GAMES` | No | 50 | Concurrent games |
+| `MAX_CREATES_PER_IP` | No | 5 | New games per IP per hour (`req.ip`, trust proxy = loopback) |
 
-When `SSL_KEY` + `SSL_CERT` both exist on disk, the server runs HTTPS on 443 and spins up an HTTP→HTTPS redirect on 80.
+There is no global admin token any more — each game gets its own when created.
 
 ---
 
 ## Server Architecture
 
+### HTTP routes
+
+| Route | Purpose |
+|---|---|
+| `POST /api/games` | Create a game → `201 {gameId, adminToken}`; `429` rate limit, `503` full |
+| `GET /api/games/:id` | `200 {exists, gameId, setup, sheets}` or `404` |
+| `GET /g/:id/display\|admin\|vote` | Serve the page; unknown game → `404` ended.html; lower-case code → redirect |
+| `/display.html`, `/admin.html`, `/voter.html`, `/vote` | Old single-game URLs → redirect to `/` |
+
 ### State
 
 ```js
-setupDone          // bool — true once admin has configured sheets
-sheetNames         // string[] — e.g. ['A','B'] or ['1','2','3']
-sheets             // { [sheetId]: SheetState }
+games: Map<gameId, Game>
+
+Game = {
+  id,                 // 6 chars from CODE_ALPHABET (no 0/O/1/I/L)
+  adminTokenHash,     // sha256 of the admin key; compared with timingSafeEqual
+  voterToken,         // hex; in the QR url; rotate-token replaces it
+  setupDone, sheetNames, sheets,   // what used to be global
+  voterCount,         // connected voter sockets (cap 300)
+  createdAt, lastActivity,         // expiry sweep uses these
+}
 ```
+
+Every function that used to read the globals now takes `game` as its first argument
+(`publicSheet(game, id)`, `endVoting(game, id)`, `broadcastVotes(game, id)`, …).
+`socket.data.game` is set in the handshake middleware. Socket handlers are wrapped in `live()`,
+which ignores events once the game has been deleted.
+
+`endGame(game, reason)` clears all sheet timers, emits `game-ended`, disconnects the game's sockets
+and deletes it. It's called by the admin's `end-game` and by the expiry sweep.
 
 **SheetState:**
 ```js
@@ -100,22 +135,31 @@ VOTE_CATEGORIES = {
 
 The `continuous: true` flag is important — any code iterating `cat.options` must skip continuous categories or it will crash.
 
-### Socket Rooms
+### Socket Handshake
+
+Query: `{ role, gameId, adminToken? , token? }`. Errors (`connect_error` message):
+`Game not found`, `Unauthorized` (admin), `Invalid voter token`, `Game is full`.
+
+### Socket Rooms (all namespaced per game — use the `R.*` helpers, never raw names)
 
 | Room | Members |
 |---|---|
-| `display` | display page sockets |
-| `admin` | admin page sockets |
-| `voter` | all voter sockets |
-| `sheet:{sheetId}` | voters joined to a specific sheet |
+| `g:{id}` | every socket in the game (setup-complete, full-reset, game-ended) |
+| `g:{id}:display` | display page sockets |
+| `g:{id}:admin` | admin page sockets |
+| `g:{id}:voter` | all voter sockets |
+| `g:{id}:sheet:{sheetId}` | voters joined to a specific sheet |
+
+`emitSheet(game, sheetId, event, payload)` sends to the sheet room + admin + display in one call.
+**Never use bare `io.emit`**: it would reach every game.
 
 ### Key Socket Events
 
 **Server → Client:**
 | Event | Payload | Sent to |
 |---|---|---|
-| `init` | `{setup, sheets, sheetNames, categories, qr?}` | on connect |
-| `setup-complete` | `{sheetNames, sheets}` | broadcast all |
+| `init` | `{gameId, setup, sheets, sheetNames, categories, qr?}` | on connect |
+| `setup-complete` | `{sheetNames, sheets}` | whole game |
 | `state-update` | `publicSheet(sheetId)` | sheet room + admin + display |
 | `votes-update` | `{sheetId, votes, totalVoters, teamCounts}` | sheet room + admin + display |
 | `line-update` | `{sheetId, positions, avg}` | sheet room + admin + display |
@@ -125,7 +169,8 @@ The `continuous: true` flag is important — any code iterating `cat.options` mu
 | `vote-line-ack` | `{position}` | voter only |
 | `token-rotated` | `{url, dataUrl}` | admin only |
 | `qr-update` | `{url, dataUrl}` | display only |
-| `full-reset` | — | broadcast all |
+| `full-reset` | — | whole game |
+| `game-ended` | `{reason}` | whole game (then sockets are disconnected) |
 
 **Client → Server:**
 | Event | Payload | Who |
@@ -139,6 +184,7 @@ The `continuous: true` flag is important — any code iterating `cat.options` mu
 | `throw-complete` | `{sheetId}` | admin |
 | `rotate-token` | — | admin |
 | `reset-all` | — | admin |
+| `end-game` | — | admin |
 
 ---
 
@@ -215,9 +261,16 @@ In display.html (per-sheet, prefixed with sheetId):
 
 ## QR Code
 
-- Generated at startup and on token rotation via `buildQR()`
+- Generated per game on display/admin connect and on token rotation via `buildQR(game)`
 - Size: 800×800px (dark `#0a1628`, light `#e8f4f8`)
-- URL: `PUBLIC_URL/vote?t=TOKEN` when `VOTER_TOKEN_REQUIRED=true`, else `PUBLIC_URL/vote`
+- URL: `PUBLIC_URL/g/{gameId}/vote?t={voterToken}` (voter token always required)
+
+## Admin Key Handling (admin.html)
+
+- Created once by `POST /api/games`; the landing page builds `/g/{id}/admin#k={key}`.
+- admin.html reads `#k=`, saves it to `localStorage['cv-admin-{id}']`, then strips the fragment
+  with `history.replaceState`. A fragment is never sent to the server, so the key never shows up in access logs.
+- "Copy admin link" rebuilds the `#k=` link for co-organizers. End Game clears the stored key.
 - Display page shows QR in corner; click it to open a full-screen modal with print button
 - Admin page also shows QR with rotate-token button
 
@@ -247,22 +300,17 @@ git add <files>
 git commit -m "..."
 git push
 
-# On DigitalOcean droplet
+# On DigitalOcean droplet (142.93.123.178 — shared with the Grav site on Apache)
 cd /srv/curling-vote
 git pull
-pm2 restart <app-name>   # check name with: pm2 list
+npm install --omit=dev
+pm2 restart curling-vote   # restart ends all running games (state is in memory)
 ```
 
-**First-time droplet setup:**
-```bash
-git clone <repo> /srv/curling-vote
-cd /srv/curling-vote
-npm install
-cp .env.example .env
-# edit .env with real values
-pm2 start server.js --name curling-vote
-pm2 save
-```
+**First-time droplet setup:** see README "Deployment". Summary: `.env` with `PUBLIC_URL`,
+`PORT=3001`, `HOST=127.0.0.1`; `pm2 start server.js --name curling-vote`; Apache vhost from
+`deploy/apache-curling.conf` (needs `proxy proxy_http proxy_wstunnel rewrite headers`);
+`certbot --apache -d curling.chrisgross.info`. DNS is on Cloudflare (`curling` A/AAAA, DNS only).
 
 ---
 

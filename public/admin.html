@@ -353,10 +353,10 @@
   <!-- Login -->
   <div class="screen" id="screen-login">
     <div class="login-title">Admin Login</div>
-    <div class="login-sub">Enter your admin token to manage the game.</div>
+    <div class="login-sub">Open the admin link you got when the game was created, or paste its admin key here.</div>
     <div class="form-row">
-      <label>Admin Token</label>
-      <input type="password" id="login-input" placeholder="Enter admin token…">
+      <label>Admin Key</label>
+      <input type="password" id="login-input" placeholder="Paste admin key…">
     </div>
     <div class="err-msg" id="login-err"></div>
     <button class="btn btn-primary" id="login-btn">Sign In</button>
@@ -377,7 +377,7 @@
     <div class="form-row">
       <label>Number of Sheets</label>
       <div class="count-row">
-        <input type="number" id="sheet-count" value="2" min="1" max="48">
+        <input type="number" id="sheet-count" value="2" min="1" max="16">
         <span style="color:var(--muted);font-size:.85rem">sheets</span>
       </div>
     </div>
@@ -407,13 +407,34 @@
       </div>
     </div>
 
+    <!-- Game links -->
+    <div class="section-label">Game Links</div>
+    <div class="qr-section" style="flex-direction:column;align-items:stretch;gap:10px">
+      <div class="qr-section-info">
+        <div class="qr-section-label">TV / projector display</div>
+        <div class="qr-section-url" id="display-url">—</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary btn-sm" id="copy-display-btn">Copy display link</button>
+        <button class="btn btn-warning btn-sm" id="copy-admin-btn">Copy admin link</button>
+      </div>
+      <div class="danger-sub">The admin link controls this game. Only share it with other organizers.</div>
+    </div>
+
     <!-- Danger zone -->
     <div class="danger-zone">
       <div>
         <div class="danger-label">Full Reset</div>
-        <div class="danger-sub">Clears all sheets and returns to setup. Cannot be undone.</div>
+        <div class="danger-sub">Clears all sheets and returns to setup. The game code stays the same.</div>
       </div>
       <button class="btn btn-danger" id="reset-btn">Reset Everything</button>
+    </div>
+    <div class="danger-zone" style="margin-top:12px">
+      <div>
+        <div class="danger-label">End Game</div>
+        <div class="danger-sub">Closes this game for everyone and frees the code. Cannot be undone.</div>
+      </div>
+      <button class="btn btn-danger" id="end-game-btn">End Game</button>
     </div>
 
   </div>
@@ -421,9 +442,27 @@
 </main>
 
 <script src="/socket.io/socket.io.js"></script>
+<script src="/game.js"></script>
 <script>
+// ─── Admin token (per game) ──────────────────────────────────────────────────────
+// Arrives once in the link fragment (#k=…, never sent to the server in logs),
+// then lives in localStorage so refreshes and a second organizer device keep working.
+const TOKEN_KEY = `cv-admin-${GAME_ID}`;
+const store = {
+  get()  { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } },
+  set(v) { try { localStorage.setItem(TOKEN_KEY, v); } catch {} },
+  clear(){ try { localStorage.removeItem(TOKEN_KEY); } catch {} },
+};
+{
+  const k = new URLSearchParams(location.hash.slice(1)).get('k');
+  if (k) {
+    store.set(k);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+}
+
 // ─── State ───────────────────────────────────────────────────────────────────────
-let adminToken  = sessionStorage.getItem('adminToken') || '';
+let adminToken  = store.get();
 let socket      = null;
 let categories  = {};
 let sheetsData  = {};
@@ -441,12 +480,15 @@ function show(id) {
 
 function connect() {
   if (socket) { socket.disconnect(); socket = null; }
-  socket = io({ query: { role: 'admin', adminToken } });
+  socket = io({ query: { role: 'admin', adminToken, gameId: GAME_ID } });
+  watchGame(socket);
 
-  socket.on('connect_error', () => {
+  socket.on('connect_error', err => {
+    if (err?.message !== 'Unauthorized') return; // game-ended / network handled elsewhere
+    socket.io.opts.reconnection = false;
     adminToken = '';
-    sessionStorage.removeItem('adminToken');
-    document.getElementById('login-err').textContent = 'Invalid token.';
+    store.clear();
+    document.getElementById('login-err').textContent = 'That admin key doesn’t match this game.';
     show('screen-login');
   });
 
@@ -509,7 +551,7 @@ if (adminToken) {
 document.getElementById('login-btn').addEventListener('click', () => {
   adminToken = document.getElementById('login-input').value.trim();
   if (!adminToken) return;
-  sessionStorage.setItem('adminToken', adminToken);
+  store.set(adminToken);
   connect();
 });
 document.getElementById('login-input').addEventListener('keydown', e => {
@@ -901,6 +943,33 @@ document.getElementById('reset-btn').addEventListener('click', () => {
     socket.emit('reset-all');
   }
 });
+
+document.getElementById('end-game-btn').addEventListener('click', () => {
+  if (confirm(`End game ${GAME_ID} for everyone? The display, voters and admins will all be disconnected.`)) {
+    store.clear();
+    socket.emit('end-game');
+  }
+});
+
+// ─── Game links ───────────────────────────────────────────────────────────────────
+
+const displayLink = `${location.origin}/g/${GAME_ID}/display`;
+document.getElementById('display-url').textContent = displayLink;
+
+async function copyText(text, btn) {
+  const original = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Copied ✓';
+  } catch {
+    prompt('Copy this link:', text);
+  }
+  setTimeout(() => { btn.textContent = original; }, 1500);
+}
+
+document.getElementById('copy-display-btn').addEventListener('click', e => copyText(displayLink, e.currentTarget));
+document.getElementById('copy-admin-btn').addEventListener('click', e =>
+  copyText(`${location.origin}/g/${GAME_ID}/admin#k=${encodeURIComponent(adminToken)}`, e.currentTarget));
 </script>
 </body>
 </html>

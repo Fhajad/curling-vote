@@ -4,41 +4,47 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
 
 // ─── Config ────────────────────────────────────────────────────────────────────
 
-const ADMIN_TOKEN          = process.env.ADMIN_TOKEN || 'admin-change-me';
-let   VOTER_TOKEN          = process.env.VOTER_TOKEN || crypto.randomBytes(16).toString('hex');
-const PUBLIC_URL           = (process.env.PUBLIC_URL || 'http://localhost').replace(/\/$/, '');
-const VOTER_TOKEN_REQUIRED = process.env.VOTER_TOKEN_REQUIRED === 'true';
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'http://localhost').replace(/\/$/, '');
+const HOST       = process.env.HOST || '0.0.0.0';
 
 const SSL_KEY  = process.env.SSL_KEY;
 const SSL_CERT = process.env.SSL_CERT;
 const USE_SSL  = !!(SSL_KEY && SSL_CERT && fs.existsSync(SSL_KEY) && fs.existsSync(SSL_CERT));
 
+// Game lifecycle + abuse limits (overridable for testing)
+const num = (v, d) => (Number.isFinite(parseInt(v)) ? parseInt(v) : d);
+const GAME_IDLE_MS        = num(process.env.GAME_IDLE_MS,    6 * 60 * 60 * 1000); // 6h without activity
+const GAME_MAX_AGE_MS     = num(process.env.GAME_MAX_AGE_MS, 24 * 60 * 60 * 1000); // 24h hard cap
+const SWEEP_MS            = num(process.env.SWEEP_MS,        5 * 60 * 1000);
+const MAX_GAMES           = num(process.env.MAX_GAMES,           50);
+const MAX_CREATES_PER_IP  = num(process.env.MAX_CREATES_PER_IP,  5);   // per hour
+const MAX_SHEETS          = 16;
+const MAX_VOTERS_PER_GAME = 300;
+
 // ─── Express + Socket.io ───────────────────────────────────────────────────────
 
 const app = express();
-app.use(express.static('public'));
+app.set('trust proxy', 'loopback'); // Apache on the same host sets X-Forwarded-For
 
-// /vote — token required only if VOTER_TOKEN_REQUIRED=true (default)
-app.get('/vote', (req, res) => {
-  if (VOTER_TOKEN_REQUIRED && !req.query.t) return res.redirect('/');
-  res.sendFile('voter.html', { root: 'public' });
-});
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const page = file => path.join(PUBLIC_DIR, file);
 
-// HTTP → HTTPS redirect when SSL is active
+// The game pages only make sense inside a game — send old direct links home.
+app.get(['/display.html', '/admin.html', '/voter.html', '/vote'], (req, res) => res.redirect('/'));
+app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
+
+// HTTP → HTTPS redirect when SSL is active (standalone mode, no reverse proxy)
 if (USE_SSL) {
   const redirectApp = express();
-  redirectApp.use((req, res) => {
-    res.redirect(301, PUBLIC_URL + req.url);
-  });
-  http.createServer(redirectApp).listen(80, () => {
-    console.log('HTTP redirect server running on port 80');
-  });
+  redirectApp.use((req, res) => res.redirect(301, PUBLIC_URL + req.url));
+  http.createServer(redirectApp).listen(80, () => console.log('HTTP redirect server running on port 80'));
 }
 
 const server = USE_SSL
@@ -55,13 +61,95 @@ const VOTE_CATEGORIES = {
   line:   { label: 'Line',      continuous: true },  // stored as float 0–1, not discrete
 };
 
-// ─── App State ─────────────────────────────────────────────────────────────────
+// No look-alikes (0/O, 1/I/L) so codes can be read off a TV across the room
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CODE_RE = /^[A-Z0-9]{6}$/;
 
-let setupDone = false;
-let sheetNames = []; // e.g. ['A','B','C'] or ['1','2','3']
+// ─── Games ─────────────────────────────────────────────────────────────────────
 
-// sheetId → sheet state
-const sheets = {};
+/** gameId → Game */
+const games = new Map();
+
+function newGameId() {
+  for (;;) {
+    let id = '';
+    const bytes = crypto.randomBytes(6);
+    for (const b of bytes) id += CODE_ALPHABET[b % CODE_ALPHABET.length];
+    if (!games.has(id)) return id;
+  }
+}
+
+const sha256 = s => crypto.createHash('sha256').update(String(s)).digest();
+
+function createGame() {
+  const id = newGameId();
+  const adminToken = crypto.randomBytes(24).toString('base64url');
+  const now = Date.now();
+  games.set(id, {
+    id,
+    adminTokenHash: sha256(adminToken),
+    voterToken: crypto.randomBytes(16).toString('hex'),
+    setupDone: false,
+    sheetNames: [],
+    sheets: {},
+    voterCount: 0,
+    createdAt: now,
+    lastActivity: now,
+  });
+  return { gameId: id, adminToken };
+}
+
+function checkAdminToken(game, token) {
+  if (!token) return false;
+  return crypto.timingSafeEqual(sha256(token), game.adminTokenHash);
+}
+
+function getGame(rawId) {
+  const id = String(rawId || '').toUpperCase();
+  return CODE_RE.test(id) ? games.get(id) : undefined;
+}
+
+const touch = game => { game.lastActivity = Date.now(); };
+
+// Room names — every broadcast goes through these so games never leak into each other
+const R = {
+  all:     g => `g:${g.id}`,
+  display: g => `g:${g.id}:display`,
+  admin:   g => `g:${g.id}:admin`,
+  voter:   g => `g:${g.id}:voter`,
+  sheet:   (g, sheetId) => `g:${g.id}:sheet:${sheetId}`,
+};
+
+/** Emit to a sheet's voters plus the game's admin + display sockets. */
+function emitSheet(game, sheetId, event, payload) {
+  io.to([R.sheet(game, sheetId), R.admin(game), R.display(game)]).emit(event, payload);
+}
+
+function clearGameTimers(game) {
+  for (const sheet of Object.values(game.sheets)) {
+    clearInterval(sheet.timer);
+    sheet.timer = null;
+  }
+}
+
+function endGame(game, reason) {
+  clearGameTimers(game);
+  games.delete(game.id);
+  io.to(R.all(game)).emit('game-ended', { reason });
+  io.in(R.all(game)).disconnectSockets(true);
+  console.log(`Game ${game.id} ended (${reason}). ${games.size} active.`);
+}
+
+// Expire idle / old games
+setInterval(() => {
+  const now = Date.now();
+  for (const game of games.values()) {
+    if (now - game.lastActivity > GAME_IDLE_MS) endGame(game, 'idle');
+    else if (now - game.createdAt > GAME_MAX_AGE_MS) endGame(game, 'expired');
+  }
+}, SWEEP_MS).unref();
+
+// ─── Sheet state ───────────────────────────────────────────────────────────────
 
 function makeSheetState(colors = ['red', 'yellow']) {
   return {
@@ -70,11 +158,8 @@ function makeSheetState(colors = ['red', 'yellow']) {
     countdown: 30,
     timeRemaining: 0,
     colors,          // [colorA, colorB] — auto-alternates each stone
-    votes: {
-      type:   { guard: 0, draw: 0, takeout: 0 },
-      handle: { in: 0, out: 0 },
-    },
-    linePositions: new Map(),  // socketId → float 0–1 (2' to 12' range)
+    votes: emptyVotes(),
+    linePositions: new Map(),  // socketId → float 0–1
     winners: { type: null, handle: null, line: null },
     voterState: new Map(),  // socketId → { type, handle, line, team }
     timer: null,
@@ -90,18 +175,25 @@ function getTeamCounts(sheet) {
   return counts;
 }
 
-function initSheets(names, sheetColors = {}) {
-  sheetNames = names;
+const throwingTeamOf = sheet => (sheet.round === 0 ? 0 : (sheet.round - 1) % 2);
+
+function initSheets(game, names, sheetColors = {}) {
+  game.sheetNames = names;
+  game.sheets = {};
   for (const name of names) {
-    const colors = sheetColors[name] || ['red', 'yellow'];
-    sheets[name] = makeSheetState(colors);
+    const colors = Array.isArray(sheetColors[name]) ? sheetColors[name].slice(0, 2).map(String) : ['red', 'yellow'];
+    game.sheets[name] = makeSheetState(colors);
   }
 }
 
 // ─── QR Code ───────────────────────────────────────────────────────────────────
 
-async function buildQR() {
-  const url = VOTER_TOKEN_REQUIRED ? `${PUBLIC_URL}/vote?t=${VOTER_TOKEN}` : `${PUBLIC_URL}/vote`;
+function voterUrl(game) {
+  return `${PUBLIC_URL}/g/${game.id}/vote?t=${game.voterToken}`;
+}
+
+async function buildQR(game) {
+  const url = voterUrl(game);
   const dataUrl = await QRCode.toDataURL(url, { width: 800, margin: 2, color: { dark: '#0a1628', light: '#e8f4f8' } });
   return { url, dataUrl };
 }
@@ -115,7 +207,7 @@ function emptyVotes() {
   };
 }
 
-function applyVoterDelta(sheet, socketId, category, newChoice, oldChoice) {
+function applyVoterDelta(sheet, category, newChoice, oldChoice) {
   if (oldChoice && sheet.votes[category][oldChoice] !== undefined) {
     sheet.votes[category][oldChoice] = Math.max(0, sheet.votes[category][oldChoice] - 1);
   }
@@ -132,34 +224,43 @@ function findWinner(voteCounts) {
   return max > 0 ? winner : null;
 }
 
-function endVoting(sheetId) {
-  const sheet = sheets[sheetId];
+const average = arr => (arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+
+function endVoting(game, sheetId) {
+  const sheet = game.sheets[sheetId];
   if (!sheet) return;
   clearInterval(sheet.timer);
   sheet.timer = null;
   sheet.phase = 'result';
   sheet.timeRemaining = 0;
-  const linePos = [...sheet.linePositions.values()];
-  const lineAvg = linePos.length > 0
-    ? linePos.reduce((a, b) => a + b, 0) / linePos.length
-    : null;
   sheet.winners = {
     type:   findWinner(sheet.votes.type),
     handle: findWinner(sheet.votes.handle),
-    line:   lineAvg,   // float 0–1, null if no votes
+    line:   average([...sheet.linePositions.values()]),   // float 0–1, null if no votes
   };
-  io.to(`sheet:${sheetId}`).emit('state-update', publicSheet(sheetId));
-  io.to('admin').emit('state-update', publicSheet(sheetId));
-  io.to('display').emit('state-update', publicSheet(sheetId));
+  emitSheet(game, sheetId, 'state-update', publicSheet(game, sheetId));
+}
+
+/** Remove a voter's votes from one sheet (leaving it or disconnecting). */
+function removeVoterFromSheet(game, sheetId, socketId) {
+  const sheet = game.sheets[sheetId];
+  const state = sheet?.voterState.get(socketId);
+  if (!state) return;
+  for (const cat of ['type', 'handle']) {
+    if (state[cat]) sheet.votes[cat][state[cat]] = Math.max(0, sheet.votes[cat][state[cat]] - 1);
+  }
+  if (sheet.linePositions.delete(socketId)) broadcastLineUpdate(game, sheetId);
+  sheet.voterState.delete(socketId);
+  broadcastVotes(game, sheetId);
 }
 
 // ─── Serialisation ─────────────────────────────────────────────────────────────
 
-function publicSheet(sheetId) {
-  const s = sheets[sheetId];
+function publicSheet(game, sheetId) {
+  const s = game.sheets[sheetId];
   if (!s) return null;
-  const totalVoters = s.voterState.size;
   const linePos = [...s.linePositions.values()];
+  const throwingTeam = throwingTeamOf(s);
   return {
     sheetId,
     phase: s.phase,
@@ -167,92 +268,175 @@ function publicSheet(sheetId) {
     countdown: s.countdown,
     timeRemaining: s.timeRemaining,
     colors: s.colors,
-    stoneColor: s.colors[(s.round === 0 ? 0 : (s.round - 1) % 2)],  // auto-alternates
-    throwingTeam: s.round === 0 ? 0 : (s.round - 1) % 2,
+    stoneColor: s.colors[throwingTeam],  // auto-alternates
+    throwingTeam,
     votes: s.votes,
-    lineAvg: linePos.length > 0 ? linePos.reduce((a, b) => a + b, 0) / linePos.length : null,
+    lineAvg: average(linePos),
     lineCount: linePos.length,
     winners: s.winners,
-    totalVoters,
+    totalVoters: s.voterState.size,
     teamCounts: getTeamCounts(s),
     categories: VOTE_CATEGORIES,
   };
 }
 
-function allSheetsPublic() {
-  return sheetNames.map(id => publicSheet(id));
+const allSheetsPublic = game => game.sheetNames.map(id => publicSheet(game, id));
+
+function broadcastVotes(game, sheetId) {
+  const sheet = game.sheets[sheetId];
+  if (!sheet) return;
+  emitSheet(game, sheetId, 'votes-update', {
+    sheetId,
+    votes: sheet.votes,
+    totalVoters: sheet.voterState.size,
+    teamCounts: getTeamCounts(sheet),
+  });
 }
+
+function broadcastLineUpdate(game, sheetId) {
+  const sheet = game.sheets[sheetId];
+  if (!sheet) return;
+  const positions = [...sheet.linePositions.values()];
+  emitSheet(game, sheetId, 'line-update', { sheetId, positions, avg: average(positions) });
+}
+
+// ─── HTTP API ──────────────────────────────────────────────────────────────────
+
+const createLog = new Map(); // ip → [timestamps]
+
+app.post('/api/games', (req, res) => {
+  const ip = req.ip;
+  const hourAgo = Date.now() - 60 * 60 * 1000;
+  const recent = (createLog.get(ip) || []).filter(t => t > hourAgo);
+  if (recent.length >= MAX_CREATES_PER_IP) {
+    return res.status(429).json({ error: 'Too many new games from your network. Try again in a little while.' });
+  }
+  if (games.size >= MAX_GAMES) {
+    return res.status(503).json({ error: 'The server is full right now. Try again later.' });
+  }
+  recent.push(Date.now());
+  createLog.set(ip, recent);
+
+  const created = createGame();
+  console.log(`Game ${created.gameId} created. ${games.size} active.`);
+  res.status(201).json(created);
+});
+
+// Prune the rate-limit log so it can't grow forever
+setInterval(() => {
+  const hourAgo = Date.now() - 60 * 60 * 1000;
+  for (const [ip, times] of createLog) {
+    const recent = times.filter(t => t > hourAgo);
+    if (recent.length) createLog.set(ip, recent); else createLog.delete(ip);
+  }
+}, 10 * 60 * 1000).unref();
+
+app.get('/api/games/:id', (req, res) => {
+  const game = getGame(req.params.id);
+  if (!game) return res.status(404).json({ exists: false });
+  res.json({ exists: true, gameId: game.id, setup: game.setupDone, sheets: game.sheetNames.length });
+});
+
+// Game pages
+const GAME_PAGES = { display: 'display.html', admin: 'admin.html', vote: 'voter.html' };
+
+app.get('/g/:id/:page', (req, res) => {
+  const file = GAME_PAGES[req.params.page];
+  if (!file) return res.status(404).sendFile(page('ended.html'));
+  const game = getGame(req.params.id);
+  if (!game) return res.status(404).sendFile(page('ended.html'));
+  if (req.params.id !== game.id) {
+    // Normalise lower-case codes so the page and socket agree
+    return res.redirect(`/g/${game.id}/${req.params.page}${req.url.slice(req.path.length)}`);
+  }
+  res.sendFile(page(file));
+});
+
+app.get('/g/:id', (req, res) => res.redirect(`/g/${String(req.params.id).toUpperCase()}/display`));
 
 // ─── Socket.io middleware ──────────────────────────────────────────────────────
 
 io.use((socket, next) => {
-  const { role, token, adminToken } = socket.handshake.query;
+  const { role, token, adminToken, gameId } = socket.handshake.query;
+  const game = getGame(gameId);
+  if (!game) return next(new Error('Game not found'));
 
-  if (role === 'display') return next();
+  if (role === 'display') {
+    socket.data = { game, role };
+    return next();
+  }
 
   if (role === 'admin') {
-    if (adminToken === ADMIN_TOKEN) return next();
-    return next(new Error('Unauthorized'));
+    if (!checkAdminToken(game, adminToken)) return next(new Error('Unauthorized'));
+    socket.data = { game, role };
+    return next();
   }
 
   // voter
-  if (!VOTER_TOKEN_REQUIRED || token === VOTER_TOKEN) return next();
-  return next(new Error('Invalid voter token'));
+  if (token !== game.voterToken) return next(new Error('Invalid voter token'));
+  if (game.voterCount >= MAX_VOTERS_PER_GAME) return next(new Error('Game is full'));
+  socket.data = { game, role: 'voter' };
+  return next();
 });
 
 // ─── Socket.io connections ─────────────────────────────────────────────────────
 
 io.on('connection', async (socket) => {
-  const role = socket.handshake.query.role || 'voter';
+  const { game, role } = socket.data;
+  socket.join(R.all(game));
+
+  /** Wrap a handler so it's ignored once the game has ended. */
+  const live = fn => (...args) => {
+    if (games.get(game.id) !== game) return;
+    try { fn(...(args.map(a => a ?? {}))); } catch (err) { console.error(`Game ${game.id}:`, err); }
+  };
 
   // ── Display ────────────────────────────────────────────────────────────────
   if (role === 'display') {
-    socket.join('display');
-    const qr = await buildQR();
+    socket.join(R.display(game));
     socket.emit('init', {
-      setup: setupDone,
-      sheets: allSheetsPublic(),
-      sheetNames,
+      gameId: game.id,
+      setup: game.setupDone,
+      sheets: allSheetsPublic(game),
+      sheetNames: game.sheetNames,
       categories: VOTE_CATEGORIES,
-      qr,
+      qr: await buildQR(game),
     });
     return;
   }
 
   // ── Admin ──────────────────────────────────────────────────────────────────
   if (role === 'admin') {
-    socket.join('admin');
-    const qr = await buildQR();
+    socket.join(R.admin(game));
+    touch(game);
     socket.emit('init', {
-      setup: setupDone,
-      sheets: allSheetsPublic(),
-      sheetNames,
+      gameId: game.id,
+      setup: game.setupDone,
+      sheets: allSheetsPublic(game),
+      sheetNames: game.sheetNames,
       categories: VOTE_CATEGORIES,
-      qr,
+      qr: await buildQR(game),
     });
 
-    socket.on('setup', ({ count, scheme, sheetColors }) => {
-      if (setupDone) return;
-      count = Math.min(48, Math.max(1, parseInt(count) || 1));
-      let names;
-      if (scheme === 'letter') {
-        names = Array.from({ length: count }, (_, i) => String.fromCharCode(65 + i));
-      } else {
-        names = Array.from({ length: count }, (_, i) => String(i + 1));
-      }
-      initSheets(names, sheetColors || {});
-      setupDone = true;
-      io.emit('setup-complete', { sheetNames, sheets: allSheetsPublic() });
-    });
+    socket.on('setup', live(({ count, scheme, sheetColors }) => {
+      if (game.setupDone) return;
+      touch(game);
+      count = Math.min(MAX_SHEETS, Math.max(1, parseInt(count) || 1));
+      const names = scheme === 'letter'
+        ? Array.from({ length: count }, (_, i) => String.fromCharCode(65 + i))
+        : Array.from({ length: count }, (_, i) => String(i + 1));
+      initSheets(game, names, (sheetColors && typeof sheetColors === 'object') ? sheetColors : {});
+      game.setupDone = true;
+      io.to(R.all(game)).emit('setup-complete', { sheetNames: game.sheetNames, sheets: allSheetsPublic(game) });
+    }));
 
-    socket.on('start-round', async ({ sheetId, countdown }) => {
-      const sheet = sheets[sheetId];
+    socket.on('start-round', live(({ sheetId, countdown }) => {
+      const sheet = game.sheets[sheetId];
       if (!sheet || sheet.phase === 'voting') return;
-
+      touch(game);
       clearInterval(sheet.timer);
 
-      // Reset existing voter selections to null so voters already on the sheet
-      // can vote again without needing to rejoin (fixes the "must rejoin" bug)
+      // Reset existing voter selections so voters already on the sheet can vote again
       for (const state of sheet.voterState.values()) {
         state.type = null; state.handle = null; state.line = null;
       }
@@ -261,198 +445,134 @@ io.on('connection', async (socket) => {
       sheet.winners = { type: null, handle: null, line: null };
       sheet.phase = 'voting';
       sheet.round++;
-      sheet.countdown = parseInt(countdown) || 30;
+      sheet.countdown = Math.min(300, Math.max(5, parseInt(countdown) || 30));
       sheet.timeRemaining = sheet.countdown;
 
-      const update = publicSheet(sheetId);
-      io.to(`sheet:${sheetId}`).emit('state-update', update);
-      io.to('admin').emit('state-update', update);
-      io.to('display').emit('state-update', update);
+      emitSheet(game, sheetId, 'state-update', publicSheet(game, sheetId));
 
       sheet.timer = setInterval(() => {
         sheet.timeRemaining = Math.max(0, sheet.timeRemaining - 1);
-        const tick = { sheetId, timeRemaining: sheet.timeRemaining };
-        io.to(`sheet:${sheetId}`).emit('timer-tick', tick);
-        io.to('admin').emit('timer-tick', tick);
-        io.to('display').emit('timer-tick', tick);
-        if (sheet.timeRemaining <= 0) endVoting(sheetId);
+        emitSheet(game, sheetId, 'timer-tick', { sheetId, timeRemaining: sheet.timeRemaining });
+        if (sheet.timeRemaining <= 0) endVoting(game, sheetId);
       }, 1000);
-    });
+    }));
 
-    socket.on('force-end', ({ sheetId }) => {
-      if (sheets[sheetId]?.phase === 'voting') endVoting(sheetId);
-    });
+    socket.on('force-end', live(({ sheetId }) => {
+      touch(game);
+      if (game.sheets[sheetId]?.phase === 'voting') endVoting(game, sheetId);
+    }));
 
-    socket.on('throw-complete', ({ sheetId }) => {
-      const sheet = sheets[sheetId];
+    socket.on('throw-complete', live(({ sheetId }) => {
+      const sheet = game.sheets[sheetId];
       if (!sheet || sheet.phase !== 'result') return;
+      touch(game);
       sheet.phase = 'idle';
-      const update = publicSheet(sheetId);
-      io.to(`sheet:${sheetId}`).emit('state-update', update);
-      io.to('admin').emit('state-update', update);
-      io.to('display').emit('state-update', update);
-    });
+      emitSheet(game, sheetId, 'state-update', publicSheet(game, sheetId));
+    }));
 
-    socket.on('rotate-token', async () => {
-      VOTER_TOKEN = crypto.randomBytes(16).toString('hex');
-      const qr = await buildQR();
-      // Kick all current voter sockets
-      io.in('voter').disconnectSockets(true);
-      io.to('admin').emit('token-rotated', qr);
-      io.to('display').emit('qr-update', qr);
-      console.log(`Voter token rotated. New voter URL: ${qr.url}`);
-    });
+    socket.on('rotate-token', live(async () => {
+      touch(game);
+      game.voterToken = crypto.randomBytes(16).toString('hex');
+      const qr = await buildQR(game);
+      io.in(R.voter(game)).disconnectSockets(true);
+      io.to(R.admin(game)).emit('token-rotated', qr);
+      io.to(R.display(game)).emit('qr-update', qr);
+    }));
 
-    socket.on('reset-all', () => {
-      for (const [id, sheet] of Object.entries(sheets)) {
-        clearInterval(sheet.timer);
-        sheets[id] = makeSheetState();
-      }
-      setupDone = false;
-      sheetNames = [];
-      io.emit('full-reset');
-    });
+    socket.on('reset-all', live(() => {
+      touch(game);
+      clearGameTimers(game);
+      game.sheets = {};
+      game.sheetNames = [];
+      game.setupDone = false;
+      io.to(R.all(game)).emit('full-reset');
+    }));
+
+    socket.on('end-game', live(() => endGame(game, 'ended by organizer')));
 
     return;
   }
 
   // ── Voter ──────────────────────────────────────────────────────────────────
-  socket.join('voter');
+  socket.join(R.voter(game));
+  game.voterCount++;
 
   socket.emit('init', {
-    setup: setupDone,
-    sheetNames,
+    gameId: game.id,
+    setup: game.setupDone,
+    sheetNames: game.sheetNames,
     categories: VOTE_CATEGORIES,
   });
 
-  // Voter joins a specific sheet
-  socket.on('join-sheet', ({ sheetId }) => {
-    const sheet = sheets[sheetId];
+  socket.on('join-sheet', live(({ sheetId }) => {
+    const sheet = game.sheets[sheetId];
     if (!sheet) return socket.emit('error', 'Unknown sheet');
 
-    // Leave any previous sheet rooms
-    for (const name of sheetNames) {
-      socket.leave(`sheet:${name}`);
-      if (sheets[name]) {
-        const old = sheets[name].voterState.get(socket.id);
-        if (old) {
-          // Roll back type/handle votes
-          for (const cat of ['type', 'handle']) {
-            if (old[cat]) {
-              sheets[name].votes[cat][old[cat]] = Math.max(0, sheets[name].votes[cat][old[cat]] - 1);
-            }
-          }
-          // Roll back line position
-          if (sheets[name].linePositions.has(socket.id)) {
-            sheets[name].linePositions.delete(socket.id);
-            broadcastLineUpdate(name);
-          }
-          sheets[name].voterState.delete(socket.id);
-          broadcastVotes(name);
-        }
-      }
+    // Leave any previous sheet
+    for (const name of game.sheetNames) {
+      socket.leave(R.sheet(game, name));
+      removeVoterFromSheet(game, name, socket.id);
     }
 
-    socket.join(`sheet:${sheetId}`);
+    socket.join(R.sheet(game, sheetId));
     const [t0, t1] = getTeamCounts(sheet);
     const team = t0 <= t1 ? 0 : 1;
     sheet.voterState.set(socket.id, { type: null, handle: null, line: null, team });
-    socket.emit('sheet-joined', { ...publicSheet(sheetId), myTeam: team });
-  });
+    socket.emit('sheet-joined', { ...publicSheet(game, sheetId), myTeam: team });
+    broadcastVotes(game, sheetId);
+  }));
 
-  // Live vote — called when voter taps an option (type/handle only; line uses vote-line)
-  socket.on('vote', ({ sheetId, category, choice }) => {
-    const sheet = sheets[sheetId];
+  // Live vote — type/handle only; line uses vote-line
+  socket.on('vote', live(({ sheetId, category, choice }) => {
+    const sheet = game.sheets[sheetId];
     if (!sheet || sheet.phase !== 'voting') return;
-    if (!VOTE_CATEGORIES[category] || VOTE_CATEGORIES[category].continuous) return;
-    if (!VOTE_CATEGORIES[category].options.includes(choice)) return;
+    const cat = VOTE_CATEGORIES[category];
+    if (!cat || cat.continuous || !cat.options.includes(choice)) return;
 
     const voterCurrent = sheet.voterState.get(socket.id);
     if (!voterCurrent) return; // hasn't joined this sheet properly
-    const throwingTeam = sheet.round === 0 ? 0 : (sheet.round - 1) % 2;
-    if (voterCurrent.team !== throwingTeam) return;
+    if (voterCurrent.team !== throwingTeamOf(sheet)) return;
 
+    touch(game);
     const oldChoice = voterCurrent[category];
     voterCurrent[category] = choice;
-    applyVoterDelta(sheet, socket.id, category, choice, oldChoice);
+    applyVoterDelta(sheet, category, choice, oldChoice);
 
     socket.emit('vote-ack', { category, choice });
-    broadcastVotes(sheetId);
-  });
+    broadcastVotes(game, sheetId);
+  }));
 
-  // Continuous line vote — voter taps/drags; position is float 0–1
-  socket.on('vote-line', ({ sheetId, position }) => {
-    const sheet = sheets[sheetId];
+  // Continuous line vote — position is float 0–1
+  socket.on('vote-line', live(({ sheetId, position }) => {
+    const sheet = game.sheets[sheetId];
     if (!sheet || sheet.phase !== 'voting') return;
     const pos = Math.min(1, Math.max(0, parseFloat(position)));
     if (isNaN(pos)) return;
     const voterCurrent = sheet.voterState.get(socket.id);
     if (!voterCurrent) return;
-    const throwingTeamLine = sheet.round === 0 ? 0 : (sheet.round - 1) % 2;
-    if (voterCurrent.team !== throwingTeamLine) return;
+    if (voterCurrent.team !== throwingTeamOf(sheet)) return;
+
+    touch(game);
     voterCurrent.line = pos;
     sheet.linePositions.set(socket.id, pos);
     socket.emit('vote-line-ack', { position: pos });
-    broadcastLineUpdate(sheetId);
-  });
+    broadcastLineUpdate(game, sheetId);
+  }));
 
   socket.on('disconnect', () => {
-    for (const [sheetId, sheet] of Object.entries(sheets)) {
-      const state = sheet.voterState.get(socket.id);
-      if (state) {
-        for (const cat of ['type', 'handle']) {
-          if (state[cat]) {
-            sheet.votes[cat][state[cat]] = Math.max(0, sheet.votes[cat][state[cat]] - 1);
-          }
-        }
-        if (sheet.linePositions.has(socket.id)) {
-          sheet.linePositions.delete(socket.id);
-          broadcastLineUpdate(sheetId);
-        }
-        sheet.voterState.delete(socket.id);
-        broadcastVotes(sheetId);
-      }
-    }
+    game.voterCount = Math.max(0, game.voterCount - 1);
+    if (games.get(game.id) !== game) return;
+    for (const sheetId of game.sheetNames) removeVoterFromSheet(game, sheetId, socket.id);
   });
 });
-
-function broadcastVotes(sheetId) {
-  const sheet = sheets[sheetId];
-  if (!sheet) return;
-  const payload = {
-    sheetId,
-    votes: sheet.votes,
-    totalVoters: sheet.voterState.size,
-    teamCounts: getTeamCounts(sheet),
-  };
-  io.to(`sheet:${sheetId}`).emit('votes-update', payload);
-  io.to('admin').emit('votes-update', payload);
-  io.to('display').emit('votes-update', payload);
-}
-
-function broadcastLineUpdate(sheetId) {
-  const sheet = sheets[sheetId];
-  if (!sheet) return;
-  const positions = [...sheet.linePositions.values()];
-  const avg = positions.length > 0
-    ? positions.reduce((a, b) => a + b, 0) / positions.length
-    : null;
-  const payload = { sheetId, positions, avg };
-  io.to(`sheet:${sheetId}`).emit('line-update', payload);
-  io.to('admin').emit('line-update', payload);
-  io.to('display').emit('line-update', payload);
-}
 
 // ─── Start ─────────────────────────────────────────────────────────────────────
 
 const PORT = parseInt(process.env.PORT) || (USE_SSL ? 443 : 80);
-server.listen(PORT, () => {
-  const voterUrl = VOTER_TOKEN_REQUIRED ? `${PUBLIC_URL}/vote?t=${VOTER_TOKEN}` : `${PUBLIC_URL}/vote`;
+server.listen(PORT, HOST, () => {
   console.log('\n=== Curling Vote ===');
-  console.log(`Mode    : ${USE_SSL ? 'HTTPS' : 'HTTP'} on port ${PORT}`);
-  console.log(`Display : ${PUBLIC_URL}/display.html`);
-  console.log(`Admin   : ${PUBLIC_URL}/admin.html`);
-  console.log(`Voter   : ${voterUrl}${VOTER_TOKEN_REQUIRED ? '' : '  (open access)'}`);
-  console.log(`Admin token: ${ADMIN_TOKEN}`);
+  console.log(`Mode    : ${USE_SSL ? 'HTTPS' : 'HTTP'} on ${HOST}:${PORT}`);
+  console.log(`Public  : ${PUBLIC_URL}`);
+  console.log(`Limits  : ${MAX_GAMES} games, ${MAX_CREATES_PER_IP} new/IP/hour, idle ${Math.round(GAME_IDLE_MS / 60000)} min`);
   console.log('====================\n');
 });
