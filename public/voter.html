@@ -279,6 +279,16 @@
 
   @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
   .anim { animation: fadeUp .3s ease; }
+
+  .not-my-turn-banner {
+    background: rgba(239,83,80,.10);
+    border: 1px solid rgba(239,83,80,.3);
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-size: .85rem;
+    color: var(--muted);
+    text-align: center;
+  }
 </style>
 </head>
 <body>
@@ -317,7 +327,11 @@
     <button class="back-btn" id="back-btn">← All Sheets</button>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
       <div class="sheet-heading" id="vote-sheet-name">Sheet A</div>
-      <div style="display:flex;align-items:center;gap:8px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        <div class="stone-pill" id="team-badge" style="display:none">
+          <div class="stone-pip" id="team-badge-pip"></div>
+          <span id="team-badge-label"></span>
+        </div>
         <div class="stone-pill" id="stone-pill" style="display:none">
           <div class="stone-pip" id="stone-pip"></div>
           <span id="stone-color-label"></span>
@@ -327,6 +341,9 @@
     </div>
     <div class="countdown-bar-wrap">
       <div class="countdown-bar-fill" id="countdown-bar" style="width:100%"></div>
+    </div>
+    <div id="not-my-turn-banner" class="not-my-turn-banner" style="display:none">
+      🥌 <span id="ntmt-throwing"></span> is throwing — vote when it's your team's turn
     </div>
     <div id="categories-container"></div>
     <div class="pick-summary" id="pick-summary">
@@ -374,6 +391,7 @@ let sheetNames  = [];
 let sheetsData  = {};   // sheetId → public state
 let categories  = {};
 let currentSheet = null;
+let myTeam      = null;  // 0 or 1, set on sheet-joined
 let myVotes     = { type: null, handle: null, line: null };
 let myCurrentRound = null;
 const stoneColorCSS = { red:'#ef5350', yellow:'#ffd700', blue:'#42a5f5', black:'#555', green:'#66bb6a', white:'#e8f4f8' };
@@ -418,6 +436,7 @@ socket.on('setup-complete', ({ sheetNames: names, sheets }) => {
 socket.on('sheet-joined', state => {
   sheetsData[state.sheetId] = state;
   currentSheet = state.sheetId;
+  myTeam = state.myTeam ?? null;
   myVotes = { type: null, handle: null, line: null };
   myCurrentRound = state.round;
   showSheetView(state);
@@ -470,6 +489,7 @@ socket.on('line-update', ({ sheetId, positions, avg }) => {
 
 socket.on('full-reset', () => {
   currentSheet = null;
+  myTeam = null;
   myVotes = { type: null, handle: null, line: null };
   myLinePos = null;
   myCurrentRound = null;
@@ -526,6 +546,7 @@ function showSheetView(state) {
   document.getElementById('vote-sheet-name').textContent = `Sheet ${sheetId}`;
   document.getElementById('idle-sheet-name').textContent = `Sheet ${sheetId}`;
   updateMeta(sheetId);
+  updateTeamUI(state);
 
   if (phase === 'idle') {
     show('screen-idle');
@@ -537,6 +558,30 @@ function showSheetView(state) {
   } else if (phase === 'result') {
     show('screen-result');
     renderResult(state);
+  }
+}
+
+function updateTeamUI(state) {
+  const badge     = document.getElementById('team-badge');
+  const badgePip  = document.getElementById('team-badge-pip');
+  const badgeLbl  = document.getElementById('team-badge-label');
+  const banner    = document.getElementById('not-my-turn-banner');
+  const ntmtSpan  = document.getElementById('ntmt-throwing');
+
+  if (myTeam !== null && state.colors) {
+    const myColor    = state.colors[myTeam];
+    const theirTeam  = myTeam === 0 ? 1 : 0;
+    const theirColor = state.colors[theirTeam];
+    badge.style.display = 'inline-flex';
+    badgePip.style.background = stoneColorCSS[myColor] || '#888';
+    badgeLbl.textContent = (stoneColorName[myColor] || myColor) + ' team';
+
+    const isMyTurn = state.phase !== 'voting' || state.throwingTeam === myTeam;
+    banner.style.display = isMyTurn ? 'none' : '';
+    if (!isMyTurn) ntmtSpan.textContent = stoneColorName[theirColor] || theirColor;
+  } else {
+    badge.style.display = 'none';
+    banner.style.display = 'none';
   }
 }
 
@@ -722,7 +767,8 @@ function resultHouseSVG(linePos, handle) {
 function buildCategoryUI(state) {
   const container = document.getElementById('categories-container');
   container.innerHTML = '';
-  const closed = state.phase !== 'voting';
+  const isMyTurn = myTeam === null || state.throwingTeam === myTeam;
+  const closed = state.phase !== 'voting' || !isMyTurn;
 
   for (const [catKey, cat] of Object.entries(categories)) {
     const section = document.createElement('div');
@@ -823,6 +869,7 @@ function renderResult(state) {
 ['back-btn', 'back-btn2', 'back-btn3'].forEach(id => {
   document.getElementById(id)?.addEventListener('click', () => {
     currentSheet = null;
+    myTeam = null;
     myVotes = { type: null, handle: null, line: null };
     myLinePos = null;
     myCurrentRound = null;

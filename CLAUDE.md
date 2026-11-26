@@ -76,12 +76,14 @@ sheets             // { [sheetId]: SheetState }
   round: number,            // increments each stone
   countdown: number,        // configured voting duration (seconds)
   timeRemaining: number,
-  colors: [colorA, colorB], // alternates each round
+  colors: [colorA, colorB], // alternates each round; colors[0] = team 0, colors[1] = team 1
   stoneColor,               // derived: colors[(round-1) % 2]
+  throwingTeam,             // derived: (round-1) % 2 — which team index is currently throwing
   votes: { type: {guard,draw,takeout}, handle: {in,out} },
   linePositions: Map<socketId, float>,  // 0–1
   winners: { type, handle, line },      // line is float avg or null
-  voterState: Map<socketId, {type,handle,line}>,
+  voterState: Map<socketId, {type,handle,line,team}>,  // team is 0 or 1
+  teamCounts: [n0, n1],     // computed from voterState on demand
   timer: setInterval handle,
 }
 ```
@@ -115,9 +117,10 @@ The `continuous: true` flag is important — any code iterating `cat.options` mu
 | `init` | `{setup, sheets, sheetNames, categories, qr?}` | on connect |
 | `setup-complete` | `{sheetNames, sheets}` | broadcast all |
 | `state-update` | `publicSheet(sheetId)` | sheet room + admin + display |
-| `votes-update` | `{sheetId, votes, totalVoters}` | sheet room + admin + display |
+| `votes-update` | `{sheetId, votes, totalVoters, teamCounts}` | sheet room + admin + display |
 | `line-update` | `{sheetId, positions, avg}` | sheet room + admin + display |
 | `timer-tick` | `{sheetId, timeRemaining}` | sheet room + admin + display |
+| `sheet-joined` | `{...publicSheet, myTeam}` — `myTeam` is 0 or 1 | voter only |
 | `vote-ack` | `{category, choice}` | voter only |
 | `vote-line-ack` | `{position}` | voter only |
 | `token-rotated` | `{url, dataUrl}` | admin only |
@@ -229,6 +232,8 @@ In display.html (per-sheet, prefixed with sheetId):
 3. **Voters must rejoin sheet each round** — On `start-round`, all `voterState` entries are reset to `{type:null, handle:null, line:null}` so existing voters can re-vote without physically navigating away. voter.html listens for `state-update` with `phase:'voting'` and calls `buildCategoryUI()` to re-render.
 
 4. **`voter-dots` shows right-half only** — The server doesn't expose which side (in/out) other voters chose, so all live voter dots on the display are shown on the right (out) half of the tee line. Only the current voter's broom dot respects the in/out side.
+
+5. **Team-gated voting** — When a voter joins a sheet they are auto-assigned to team 0 or team 1 (balanced by count). The throwing team alternates each stone: `throwingTeam = (round - 1) % 2`. The server silently ignores `vote` and `vote-line` events from voters whose `team` doesn't match `throwingTeam`. voter.html shows a "not your turn" banner and disables buttons when locked out. `myTeam` is reset to null when the voter leaves the sheet (back button, full-reset, or disconnect).
 
 ---
 

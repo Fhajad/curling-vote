@@ -76,9 +76,18 @@ function makeSheetState(colors = ['red', 'yellow']) {
     },
     linePositions: new Map(),  // socketId → float 0–1 (2' to 12' range)
     winners: { type: null, handle: null, line: null },
-    voterState: new Map(),  // socketId → { type, handle, line }
+    voterState: new Map(),  // socketId → { type, handle, line, team }
     timer: null,
   };
+}
+
+function getTeamCounts(sheet) {
+  const counts = [0, 0];
+  for (const state of sheet.voterState.values()) {
+    if (state.team === 0) counts[0]++;
+    else if (state.team === 1) counts[1]++;
+  }
+  return counts;
 }
 
 function initSheets(names, sheetColors = {}) {
@@ -159,11 +168,13 @@ function publicSheet(sheetId) {
     timeRemaining: s.timeRemaining,
     colors: s.colors,
     stoneColor: s.colors[(s.round === 0 ? 0 : (s.round - 1) % 2)],  // auto-alternates
+    throwingTeam: s.round === 0 ? 0 : (s.round - 1) % 2,
     votes: s.votes,
     lineAvg: linePos.length > 0 ? linePos.reduce((a, b) => a + b, 0) / linePos.length : null,
     lineCount: linePos.length,
     winners: s.winners,
     totalVoters,
+    teamCounts: getTeamCounts(s),
     categories: VOTE_CATEGORIES,
   };
 }
@@ -343,8 +354,10 @@ io.on('connection', async (socket) => {
     }
 
     socket.join(`sheet:${sheetId}`);
-    sheet.voterState.set(socket.id, { type: null, handle: null, line: null });
-    socket.emit('sheet-joined', publicSheet(sheetId));
+    const [t0, t1] = getTeamCounts(sheet);
+    const team = t0 <= t1 ? 0 : 1;
+    sheet.voterState.set(socket.id, { type: null, handle: null, line: null, team });
+    socket.emit('sheet-joined', { ...publicSheet(sheetId), myTeam: team });
   });
 
   // Live vote — called when voter taps an option (type/handle only; line uses vote-line)
@@ -356,6 +369,8 @@ io.on('connection', async (socket) => {
 
     const voterCurrent = sheet.voterState.get(socket.id);
     if (!voterCurrent) return; // hasn't joined this sheet properly
+    const throwingTeam = sheet.round === 0 ? 0 : (sheet.round - 1) % 2;
+    if (voterCurrent.team !== throwingTeam) return;
 
     const oldChoice = voterCurrent[category];
     voterCurrent[category] = choice;
@@ -373,6 +388,8 @@ io.on('connection', async (socket) => {
     if (isNaN(pos)) return;
     const voterCurrent = sheet.voterState.get(socket.id);
     if (!voterCurrent) return;
+    const throwingTeamLine = sheet.round === 0 ? 0 : (sheet.round - 1) % 2;
+    if (voterCurrent.team !== throwingTeamLine) return;
     voterCurrent.line = pos;
     sheet.linePositions.set(socket.id, pos);
     socket.emit('vote-line-ack', { position: pos });
@@ -406,6 +423,7 @@ function broadcastVotes(sheetId) {
     sheetId,
     votes: sheet.votes,
     totalVoters: sheet.voterState.size,
+    teamCounts: getTeamCounts(sheet),
   };
   io.to(`sheet:${sheetId}`).emit('votes-update', payload);
   io.to('admin').emit('votes-update', payload);

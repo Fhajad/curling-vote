@@ -438,13 +438,15 @@ socket.on('state-update', sheet => {
   updateTab(sheet.sheetId);
 });
 
-socket.on('votes-update', ({ sheetId, votes, totalVoters }) => {
+socket.on('votes-update', ({ sheetId, votes, totalVoters, teamCounts }) => {
   if (!sheetsData[sheetId]) return;
   sheetsData[sheetId].votes = votes;
   sheetsData[sheetId].totalVoters = totalVoters;
+  if (teamCounts) sheetsData[sheetId].teamCounts = teamCounts;
   renderVoteBars(sheetId);
   const el = document.querySelector(`#card-${sheetId} .voter-count`);
   if (el) el.textContent = `${totalVoters} voter${totalVoters !== 1 ? 's' : ''}`;
+  updateTeamCountsDisplay(sheetId);
 });
 
 socket.on('timer-tick', ({ sheetId, timeRemaining }) => {
@@ -545,7 +547,10 @@ function buildCard(sheetId) {
     <div class="card-header">
       <div class="card-title">Sheet ${sheetId}</div>
       <div class="round-badge" id="round-${sheetId}">Stone ${s.round || '—'}</div>
-      <div class="voter-count" id="voters-${sheetId}">${s.totalVoters || 0} voters</div>
+      <div style="text-align:right">
+        <div class="voter-count" id="voters-${sheetId}">${s.totalVoters || 0} voters</div>
+        <div class="voter-count" id="team-counts-${sheetId}" style="font-size:.65rem;margin-top:1px">${teamCountsDisplayHTML(s)}</div>
+      </div>
     </div>
     <div class="card-body" id="body-${sheetId}"></div>
   `;
@@ -558,6 +563,17 @@ function stoneColorCSS(color) {
   return map[color] || '#888';
 }
 
+function teamCountsDisplayHTML(s) {
+  if (!s?.teamCounts || !s?.colors) return '';
+  const [n0, n1] = s.teamCounts;
+  return `<span style="color:${stoneColorCSS(s.colors[0])}">●</span> ${n0} · <span style="color:${stoneColorCSS(s.colors[1])}">●</span> ${n1}`;
+}
+
+function updateTeamCountsDisplay(sheetId) {
+  const el = document.getElementById(`team-counts-${sheetId}`);
+  if (el) el.innerHTML = teamCountsDisplayHTML(sheetsData[sheetId]);
+}
+
 function renderSheet(sheetId) {
   const card = document.getElementById(`card-${sheetId}`);
   if (!card) return;
@@ -565,6 +581,7 @@ function renderSheet(sheetId) {
   card.className = `sheet-card ${s.phase}`;
   document.getElementById(`round-${sheetId}`).textContent = `Stone ${s.round || '—'}`;
   document.getElementById(`voters-${sheetId}`).textContent = `${s.totalVoters} voter${s.totalVoters !== 1 ? 's' : ''}`;
+  updateTeamCountsDisplay(sheetId);
   renderBody(sheetId, document.getElementById(`body-${sheetId}`));
 }
 

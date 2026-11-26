@@ -470,13 +470,15 @@ function connect() {
     renderCard(state.sheetId);
   });
 
-  socket.on('votes-update', ({ sheetId, votes, totalVoters }) => {
+  socket.on('votes-update', ({ sheetId, votes, totalVoters, teamCounts }) => {
     if (!sheetsData[sheetId]) return;
     sheetsData[sheetId].votes     = votes;
     sheetsData[sheetId].totalVoters = totalVoters;
+    if (teamCounts) sheetsData[sheetId].teamCounts = teamCounts;
     renderMiniBars(sheetId);
     const el = document.getElementById(`voters-${sheetId}`);
     if (el) el.textContent = `${totalVoters} voter${totalVoters !== 1 ? 's' : ''}`;
+    updateTeamCounts(sheetId);
   });
 
   socket.on('timer-tick', ({ sheetId, timeRemaining }) => {
@@ -672,6 +674,7 @@ function buildCard(sheetId) {
           <span>${colorB?.label||'?'}</span>
         </div>
         <span class="voters-badge" id="voters-${sheetId}">${s.totalVoters} voters</span>
+        <span class="voters-badge" id="team-counts-${sheetId}" style="font-size:.65rem">${teamCountsHTML(s)}</span>
         <div class="sad-phase ${s.phase}" id="phase-badge-${sheetId}">${phaseBadgeLabel(s.phase, s.round)}</div>
       </div>
     </div>
@@ -808,6 +811,21 @@ function renderCardBody(sheetId, container, s) {
   }
 
   container.appendChild(ctrl);
+}
+
+// ─── Team counts ─────────────────────────────────────────────────────────────────
+
+function teamCountsHTML(s) {
+  if (!s?.teamCounts || !s?.colors) return '';
+  const [n0, n1] = s.teamCounts;
+  const css0 = COLOR_OPTIONS.find(x => x.id === s.colors[0])?.css || '#888';
+  const css1 = COLOR_OPTIONS.find(x => x.id === s.colors[1])?.css || '#888';
+  return `<span style="color:${css0}">●</span> ${n0} · <span style="color:${css1}">●</span> ${n1}`;
+}
+
+function updateTeamCounts(sheetId) {
+  const el = document.getElementById(`team-counts-${sheetId}`);
+  if (el) el.innerHTML = teamCountsHTML(sheetsData[sheetId]);
 }
 
 // ─── Mini bars ────────────────────────────────────────────────────────────────────
