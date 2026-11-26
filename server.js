@@ -188,12 +188,22 @@ function initSheets(game, names, sheetColors = {}) {
 
 // ─── QR Code ───────────────────────────────────────────────────────────────────
 
-function voterUrl(game) {
-  return `${PUBLIC_URL}/g/${game.id}/vote?t=${game.voterToken}`;
+const SHEET_RE = /^[A-Z0-9]{1,2}$/;
+
+/** Optional ?sheet= pin for single-sheet displays; null when absent or malformed. */
+const sheetParam = v => {
+  const s = String(v || '').toUpperCase();
+  return SHEET_RE.test(s) ? s : null;
+};
+
+function voterUrl(game, sheetId) {
+  const sheet = sheetId ? `&sheet=${encodeURIComponent(sheetId)}` : '';
+  return `${PUBLIC_URL}/g/${game.id}/vote?t=${game.voterToken}${sheet}`;
 }
 
-async function buildQR(game) {
-  const url = voterUrl(game);
+/** QR for the voter page; a sheet-pinned display gets a QR that drops voters straight onto its sheet. */
+async function buildQR(game, sheetId = null) {
+  const url = voterUrl(game, sheetId);
   const dataUrl = await QRCode.toDataURL(url, { width: 800, margin: 2, color: { dark: '#0a1628', light: '#e8f4f8' } });
   return { url, dataUrl };
 }
@@ -362,7 +372,7 @@ io.use((socket, next) => {
   if (!game) return next(new Error('Game not found'));
 
   if (role === 'display') {
-    socket.data = { game, role };
+    socket.data = { game, role, sheet: sheetParam(socket.handshake.query.sheet) };
     return next();
   }
 
@@ -400,7 +410,7 @@ io.on('connection', async (socket) => {
       sheets: allSheetsPublic(game),
       sheetNames: game.sheetNames,
       categories: VOTE_CATEGORIES,
-      qr: await buildQR(game),
+      qr: await buildQR(game, socket.data.sheet),
     });
     return;
   }
@@ -476,7 +486,10 @@ io.on('connection', async (socket) => {
       const qr = await buildQR(game);
       io.in(R.voter(game)).disconnectSockets(true);
       io.to(R.admin(game)).emit('token-rotated', qr);
-      io.to(R.display(game)).emit('qr-update', qr);
+      // Each display gets a QR matching its own sheet pin (or the all-sheets one)
+      for (const d of await io.in(R.display(game)).fetchSockets()) {
+        d.emit('qr-update', d.data.sheet ? await buildQR(game, d.data.sheet) : qr);
+      }
     }));
 
     socket.on('reset-all', live(() => {

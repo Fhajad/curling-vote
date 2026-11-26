@@ -14,7 +14,8 @@ Live at **https://curling.chrisgross.info**.
 | URL | Who uses it |
 |-----|-------------|
 | `/` | Landing page: what it is, **Start a new game**, open a game by code |
-| `/g/CODE/display` | Big screen TV / projector at the venue |
+| `/g/CODE/display` | Big screen TV / projector at the venue (all sheets) |
+| `/g/CODE/display?sheet=A` | A TV at one sheet: shows only that sheet, and its QR drops voters straight onto it |
 | `/g/CODE/admin#k=KEY` | Organizer's device. The key is only in the link you get when you create the game |
 | `/g/CODE/vote?t=TOKEN` | Participants, linked from the QR code |
 

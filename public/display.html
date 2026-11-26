@@ -412,8 +412,13 @@
 <script src="/socket.io/socket.io.js"></script>
 <script src="/game.js"></script>
 <script>
-const socket = io({ query: { role: 'display', gameId: GAME_ID } });
+// ?sheet=A pins this display to one sheet (one TV per sheet). Omit for all sheets.
+const ONLY_SHEET = (new URLSearchParams(location.search).get('sheet') || '').toUpperCase() || null;
+const mine = sheetId => !ONLY_SHEET || sheetId === ONLY_SHEET;
+
+const socket = io({ query: { role: 'display', gameId: GAME_ID, ...(ONLY_SHEET && { sheet: ONLY_SHEET }) } });
 watchGame(socket);
+if (ONLY_SHEET) document.title = `Curling Vote — Sheet ${ONLY_SHEET}`;
 
 let sheetNames = [];
 let sheetsData  = {};   // sheetId → public state
@@ -435,6 +440,7 @@ socket.on('setup-complete', ({ sheetNames: names, sheets }) => {
 });
 
 socket.on('state-update', sheet => {
+  if (!mine(sheet.sheetId)) return;
   sheetsData[sheet.sheetId] = sheet;
   renderSheet(sheet.sheetId);
   updateTab(sheet.sheetId);
@@ -460,6 +466,7 @@ socket.on('timer-tick', ({ sheetId, timeRemaining }) => {
 socket.on('qr-update', applyQR);
 
 socket.on('line-update', ({ sheetId, positions, avg }) => {
+  if (!mine(sheetId)) return;
   lineData[sheetId] = { positions, avg };
   updateLineDistrib(sheetId);
 });
@@ -468,7 +475,10 @@ socket.on('full-reset', () => {
   sheetsData = {};
   sheetNames = [];
   lineData = {};
-  document.getElementById('setup-overlay').style.display = 'flex';
+  const overlay = document.getElementById('setup-overlay');
+  overlay.querySelector('.spinner').style.display = '';
+  overlay.lastElementChild.textContent = 'Waiting for admin to configure sheets…';
+  overlay.style.display = 'flex';
   document.getElementById('grid').innerHTML = '';
   document.getElementById('sheet-tabs').innerHTML = '';
 });
@@ -476,12 +486,25 @@ socket.on('full-reset', () => {
 // ─── Setup ─────────────────────────────────────────────────────────────────────
 
 function applySetup(names, sheets) {
-  sheetNames = names;
+  const overlay = document.getElementById('setup-overlay');
+  if (ONLY_SHEET && !names.includes(ONLY_SHEET)) {
+    // Pinned to a sheet this game doesn't have (e.g. typo, or fewer sheets set up)
+    sheetNames = [];
+    sheetsData = {};
+    buildGrid();
+    buildTabs();
+    overlay.querySelector('.spinner').style.display = 'none';
+    overlay.lastElementChild.textContent =
+      `This game has no Sheet ${ONLY_SHEET}. Its sheets are ${names.join(', ')}.`;
+    overlay.style.display = 'flex';
+    return;
+  }
+  sheetNames = names.filter(mine);
   sheetsData = {};
-  for (const s of sheets) sheetsData[s.sheetId] = s;
+  for (const s of sheets) if (mine(s.sheetId)) sheetsData[s.sheetId] = s;
   buildGrid();
   buildTabs();
-  document.getElementById('setup-overlay').style.display = 'none';
+  overlay.style.display = 'none';
 }
 
 function applyQR(qr) {
@@ -490,7 +513,8 @@ function applyQR(qr) {
   document.getElementById('qr-modal-url').textContent = qr.url;
   // Show base URL without token for cleanliness — actual URL is in the QR
   const base = qr.url.split('/vote')[0];
-  document.getElementById('connect-url').textContent = base + '/vote';
+  document.getElementById('connect-url').textContent =
+    base + '/vote' + (ONLY_SHEET ? `  ·  Sheet ${ONLY_SHEET}` : '');
 }
 
 function closeQRModal() {

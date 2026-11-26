@@ -422,6 +422,18 @@ socket.on('connect_error', err => {
   }
 });
 
+// QR codes on a per-sheet TV carry ?sheet=A: drop the voter straight onto that sheet
+// (once — after that, "All Sheets" works normally).
+const PIN_SHEET = (params.get('sheet') || '').toUpperCase() || null;
+let pinPending  = !!PIN_SHEET;
+
+function autoJoinPinned() {
+  if (!pinPending || !sheetNames.includes(PIN_SHEET)) return false;
+  pinPending = false;
+  joinSheet(PIN_SHEET);
+  return true;
+}
+
 socket.on('init', data => {
   categories = data.categories;
   if (!data.setup) {
@@ -431,6 +443,7 @@ socket.on('init', data => {
   sheetNames = data.sheetNames;
   show('screen-sheets');
   renderSheetGrid();
+  autoJoinPinned();
 });
 
 socket.on('setup-complete', ({ sheetNames: names, sheets }) => {
@@ -439,6 +452,7 @@ socket.on('setup-complete', ({ sheetNames: names, sheets }) => {
   for (const s of sheets) sheetsData[s.sheetId] = s;
   show('screen-sheets');
   renderSheetGrid();
+  autoJoinPinned();
 });
 
 socket.on('sheet-joined', state => {
@@ -496,6 +510,7 @@ socket.on('line-update', ({ sheetId, positions, avg }) => {
 });
 
 socket.on('full-reset', () => {
+  pinPending = !!PIN_SHEET;
   currentSheet = null;
   myTeam = null;
   myVotes = { type: null, handle: null, line: null };

@@ -265,6 +265,14 @@ In display.html (per-sheet, prefixed with sheetId):
 - Size: 800×800px (dark `#0a1628`, light `#e8f4f8`)
 - URL: `PUBLIC_URL/g/{gameId}/vote?t={voterToken}` (voter token always required)
 
+## Per-Sheet Displays (`display?sheet=A`)
+
+For venues with a TV at each sheet. Admin "Game Links" lists one link per sheet.
+- **Server:** the display handshake carries `sheet`. It's validated by `sheetParam()` (1–2 alphanumeric characters, uppercased; anything else is ignored) and stored as `socket.data.sheet`. `buildQR(game, sheet)` then appends `&sheet=A` to the voter URL. On `rotate-token`, each display socket gets a QR built for its own pin.
+- **display.html:** `ONLY_SHEET` and `mine(id)` filter `applySetup` down to the one sheet, so the existing size rules for 1 sheet give the large layout. `state-update` and `line-update` from other sheets are ignored. (`votes-update` and `timer-tick` already ignore sheets missing from `sheetsData`.) A pin for a sheet the game doesn't have shows a message on the setup overlay.
+- **voter.html:** with `?sheet=A`, the voter auto-joins that sheet once (`pinPending`). This happens again after a `full-reset`. "All Sheets" still works.
+- All sheet events still go to the whole display room; the filtering happens on the client.
+
 ## Admin Key Handling (admin.html)
 
 - Created once by `POST /api/games`; the landing page builds `/g/{id}/admin#k={key}`.

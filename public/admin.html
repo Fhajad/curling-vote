@@ -330,6 +330,20 @@
   .color-swatch:active { transform: scale(.9); }
   .color-swatch.active { border-color: #fff; }
   .color-label { font-size: .72rem; color: var(--muted); margin-left: 4px; }
+
+  /* Game links box: vertical stack; children must not inherit the row layout's min-width */
+  .links-section { flex-direction: column; align-items: stretch; gap: 10px; }
+  .links-section > * { flex: none; min-width: 0; max-width: 100%; }
+
+  /* Per-sheet display links */
+  .sheet-link-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 0; border-top: 1px solid var(--slate);
+  }
+  .sheet-link-name { font-weight: 700; font-size: .85rem; min-width: 64px; }
+  .sheet-link-url  { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
+  .sheet-link-btn  { background: transparent; color: var(--text); border: 1px solid var(--slate); text-decoration: none; }
+  .sheet-link-btn:hover { border-color: var(--ice); }
 </style>
 </head>
 <body>
@@ -409,10 +423,15 @@
 
     <!-- Game links -->
     <div class="section-label">Game Links</div>
-    <div class="qr-section" style="flex-direction:column;align-items:stretch;gap:10px">
+    <div class="qr-section links-section">
       <div class="qr-section-info">
-        <div class="qr-section-label">TV / projector display</div>
+        <div class="qr-section-label">TV / projector display (all sheets)</div>
         <div class="qr-section-url" id="display-url">—</div>
+      </div>
+      <div class="qr-section-info">
+        <div class="qr-section-label">One TV per sheet</div>
+        <div class="danger-sub" style="margin-bottom:6px">Each shows only its own sheet, and its QR code puts voters straight onto that sheet.</div>
+        <div id="sheet-display-links"></div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-primary btn-sm" id="copy-display-btn">Copy display link</button>
@@ -672,7 +691,29 @@ function applySetup(names, sheets) {
   sheetsData = {};
   for (const s of sheets) sheetsData[s.sheetId] = s;
   buildGrid();
+  renderSheetDisplayLinks();
   show('screen-admin');
+}
+
+/** One display link per sheet, for venues with a TV at each sheet. */
+function renderSheetDisplayLinks() {
+  const wrap = document.getElementById('sheet-display-links');
+  wrap.innerHTML = '';
+  for (const id of sheetNames) {
+    const url = `${location.origin}/g/${GAME_ID}/display?sheet=${encodeURIComponent(id)}`;
+    const row = document.createElement('div');
+    row.className = 'sheet-link-row';
+    row.innerHTML = `
+      <span class="sheet-link-name"></span>
+      <span class="qr-section-url sheet-link-url"></span>
+      <a class="btn btn-sm sheet-link-btn" target="_blank" rel="noopener">Open</a>
+      <button class="btn btn-sm sheet-link-btn">Copy</button>`;
+    row.querySelector('.sheet-link-name').textContent = `Sheet ${id}`;
+    row.querySelector('.sheet-link-url').textContent = url;
+    row.querySelector('a').href = url;
+    row.querySelector('button').addEventListener('click', e => copyText(url, e.currentTarget));
+    wrap.appendChild(row);
+  }
 }
 
 // ─── QR ──────────────────────────────────────────────────────────────────────────
